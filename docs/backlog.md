@@ -622,7 +622,7 @@ own private branches.
 
 ## M16 — The generic core: works
 
-- [ ] **M16.1** The agnostic guard: a `verify.sh` stage that fails if `server/`, `client/` or
+- [x] **M16.1** The agnostic guard: a `verify.sh` stage that fails if `server/`, `client/` or
       `scripts/` (outside dependencies and build output) contains the name of a known
       integration, read from `docs/contracts/integration/known-integrations.txt` (starting
       with `fate`). Watched failing on a planted name before it is trusted. Tests use neutral

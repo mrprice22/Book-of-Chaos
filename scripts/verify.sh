@@ -126,6 +126,19 @@ if [ "$LIST_ONLY" = 0 ]; then
     FAILED+=("shell-syntax")
   fi
   RAN=$((RAN + 1))
+
+  # The core names no integration (v0.3 Definition of Done, item 7). Self-test first:
+  # a guard that has stopped finding planted names must not get to call the tree clean.
+  # Needs only git and grep, so it runs where it stands, like shell-syntax, and cannot
+  # SKIP: a missing name list is a FAIL inside the guard.
+  if guard_out="$(bash scripts/agnostic-guard.test.sh 2>&1 && bash scripts/agnostic-guard.sh 2>&1)"; then
+    printf '%s  PASS%s  %-22s\n' "$GREEN" "$OFF" "agnostic-guard"
+  else
+    printf '%s  FAIL%s  %-22s\n' "$RED" "$OFF" "agnostic-guard"
+    printf '%s\n' "$guard_out" | tail -40 | sed 's/^/         /'
+    FAILED+=("agnostic-guard")
+  fi
+  RAN=$((RAN + 1))
 fi
 
 # --- Toolchain --------------------------------------------------------------

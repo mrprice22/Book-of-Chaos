@@ -1,0 +1,11 @@
+# Integrations that must never be named in server/, client/ or scripts/.
+#
+# The core is integration-agnostic (docs/v0.3-scope.md, amendment 2026-11-19). An
+# integration reaches this repo only through this directory and the schemas and views
+# it registers as data. `scripts/agnostic-guard.sh` reads this file, and the verify
+# stage `agnostic-guard` fails if any name below appears, in any letter case and as
+# any part of a word, in a file's contents or its path.
+#
+# One name per line. `#` starts a comment. Adding a name here is how a new integration
+# is announced to the guard. Removing one needs a reason in the commit message.
+fate
