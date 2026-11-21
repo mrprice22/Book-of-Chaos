@@ -405,6 +405,30 @@ pub struct WorkWorker {
     pub authorized_at: Timestamp,
 }
 
+/// A schema a work's documents are tagged with, and how to draw them (M16.5).
+///
+/// The server checks a schema's size and that it is a JSON Schema, and a view
+/// manifest's shape (every viewer's client interprets it). It never checks a
+/// document against a schema. Private, behind `visible_work_schemas`, which shows a
+/// work's schemas to whoever can read the work.
+#[spacetimedb::table(accessor = work_schemas)]
+pub struct WorkSchema {
+    #[primary_key]
+    #[auto_inc]
+    pub work_schema_id: u64,
+    #[index(btree)]
+    pub work_id: u64,
+    /// Unique within the work, such as `demo.sheet.v1`. It names one schema for good.
+    pub schema_id: String,
+    pub json_schema: String,
+    /// `docs/contracts/integration/view-manifest.schema.json`. None draws documents
+    /// as plain read-only JSON (M20.2).
+    pub view_manifest: Option<String>,
+    /// The owner or the worker that registered it, or last replaced its view.
+    pub registered_by: Identity,
+    pub registered_at: Timestamp,
+}
+
 // ---------------------------------------------------------------------------
 // Lifecycle reducers
 // ---------------------------------------------------------------------------
@@ -677,6 +701,62 @@ pub fn revoke_worker(ctx: &ReducerContext, work_id: u64, worker: Identity) -> Re
             .work_workers()
             .work_worker_id()
             .delete(row.work_worker_id);
+    }
+    Ok(())
+}
+
+/// Register a schema, and optionally its view, on a work (M16.5). The first worker
+/// reducer: the owner or an authorized worker may call it, and the worker check reads
+/// `work_workers` on every call, so a revoked worker is refused from its next call.
+///
+/// Registering a schema id again with the same schema is allowed, and replaces its
+/// view. A different schema under the same id is refused.
+#[spacetimedb::reducer]
+pub fn register_schema(
+    ctx: &ReducerContext,
+    work_id: u64,
+    schema_id: String,
+    json_schema: String,
+    view_manifest: Option<String>,
+) -> Result<(), String> {
+    // Authorization first: the owner, signed in, or one of the work's workers.
+    let work = find_work(ctx, work_id)?;
+    rules::can_register_schema(
+        caller_signed_in(ctx),
+        work.owner == ctx.sender(),
+        is_authorized_worker(ctx, work_id, ctx.sender()),
+        &schema_id,
+        &json_schema,
+        view_manifest.as_deref(),
+    )?;
+
+    let existing = ctx
+        .db
+        .work_schemas()
+        .work_id()
+        .filter(work_id)
+        .find(|row| row.schema_id == schema_id);
+    match existing {
+        Some(row) => {
+            rules::can_reregister_schema(&schema_id, &row.json_schema, &json_schema)?;
+            ctx.db.work_schemas().work_schema_id().update(WorkSchema {
+                view_manifest,
+                registered_by: ctx.sender(),
+                registered_at: ctx.timestamp,
+                ..row
+            });
+        }
+        None => {
+            ctx.db.work_schemas().insert(WorkSchema {
+                work_schema_id: 0, // assigned by #[auto_inc]
+                work_id,
+                schema_id,
+                json_schema,
+                view_manifest,
+                registered_by: ctx.sender(),
+                registered_at: ctx.timestamp,
+            });
+        }
     }
     Ok(())
 }
@@ -1767,6 +1847,20 @@ fn visible_quiz_options(ctx: &ViewContext) -> Vec<QuizOption> {
 /// indexes only, as decision 0001 requires of a view.
 #[spacetimedb::view(accessor = visible_works, public)]
 fn visible_works(ctx: &ViewContext) -> Vec<Work> {
+    readable_works(ctx)
+}
+
+/// The schemas and views of every work this caller may read (M16.5): a viewer
+/// needs them to draw the work's documents.
+#[spacetimedb::view(accessor = visible_work_schemas, public)]
+fn visible_work_schemas(ctx: &ViewContext) -> Vec<WorkSchema> {
+    readable_works(ctx)
+        .iter()
+        .flat_map(|work| ctx.db.work_schemas().work_id().filter(work.work_id))
+        .collect()
+}
+
+fn readable_works(ctx: &ViewContext) -> Vec<Work> {
     let me = ctx.sender();
     let works = ctx.db.works();
     let worker_of: Vec<u64> = ctx

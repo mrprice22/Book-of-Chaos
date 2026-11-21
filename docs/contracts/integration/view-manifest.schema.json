@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://book-of-chaos/contracts/integration/view-manifest.schema.json",
+  "title": "View manifest, version 1",
+  "description": "How one registered schema's documents are drawn: which generic blocks, fed from which fields, in which slot of the app shell. Registered with register_schema next to the JSON Schema it describes (M16.5), checked on write by rules::validate_view_manifest, and drawn by the manifest interpreter (M20). Field references are JSON Pointers (RFC 6901) into one document's body. The whole manifest is at most 64 KiB (decision 0003). Labels and text are the integration's own content and are shown as plain text, never HTML.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "slot", "blocks"],
+  "properties": {
+    "version": { "const": 1 },
+    "slot": {
+      "description": "Where the shell places these blocks.",
+      "enum": ["main", "side", "composer"]
+    },
+    "blocks": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": { "$ref": "#/$defs/block" }
+    }
+  },
+  "$defs": {
+    "pointer": {
+      "description": "A JSON Pointer into the document. The empty string is the whole document.",
+      "type": "string",
+      "maxLength": 1024,
+      "pattern": "^(/([^~]|~[01])*)*$"
+    },
+    "label": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "text": { "type": "string", "minLength": 1, "maxLength": 4000 },
+    "block": {
+      "oneOf": [
+        { "$ref": "#/$defs/heading" },
+        { "$ref": "#/$defs/text_block" },
+        { "$ref": "#/$defs/fields" },
+        { "$ref": "#/$defs/list" },
+        { "$ref": "#/$defs/tags" },
+        { "$ref": "#/$defs/track" },
+        { "$ref": "#/$defs/countdown" },
+        { "$ref": "#/$defs/graph" }
+      ]
+    },
+    "heading": {
+      "description": "A heading: fixed text, or a field's value.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["block"],
+      "oneOf": [{ "required": ["text"] }, { "required": ["field"] }],
+      "properties": {
+        "block": { "const": "heading" },
+        "text": { "$ref": "#/$defs/label" },
+        "field": { "$ref": "#/$defs/pointer" }
+      }
+    },
+    "text_block": {
+      "description": "A paragraph: fixed text, or a field's value.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["block"],
+      "oneOf": [{ "required": ["text"] }, { "required": ["field"] }],
+      "properties": {
+        "block": { "const": "text" },
+        "label": { "$ref": "#/$defs/label" },
+        "text": { "$ref": "#/$defs/text" },
+        "field": { "$ref": "#/$defs/pointer" }
+      }
+    },
+    "fields": {
+      "description": "A key-value stat block: each item is a label and the field it shows.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["block", "items"],
+      "properties": {
+        "block": { "const": "fields" },
+        "label": { "$ref": "#/$defs/label" },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["label", "field"],
+            "properties": {
+              "label": { "$ref": "#/$defs/label" },
+              "field": { "$ref": "#/$defs/pointer" }
+            }
+          }
+        }
+      }
+    },
+    "list": {
+      "description": "A list: the field is an array, one entry per item.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["block", "field"],
+      "properties": {
+        "block": { "const": "list" },
+        "label": { "$ref": "#/$defs/label" },
+        "field": { "$ref": "#/$defs/pointer" }
+      }
+    },
+    "tags": {
+      "description": "Tags: the field is an array of short strings.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["block", "field"],
+      "properties": {
+        "block": { "const": "tags" },
+        "label": { "$ref": "#/$defs/label" },
+        "field": { "$ref": "#/$defs/pointer" }
+      }
+    },
+    "track": {
+      "description": "A row of boxes, some marked: the field is an array of booleans.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["block", "field"],
+      "properties": {
+        "block": { "const": "track" },
+        "label": { "$ref": "#/$defs/label" },
+        "field": { "$ref": "#/$defs/pointer" }
+      }
+    },
+    "countdown": {
+      "description": "A countdown: the field is a number, or an object with current and max.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["block", "field"],
+      "properties": {
+        "block": { "const": "countdown" },
+        "label": { "$ref": "#/$defs/label" },
+        "field": { "$ref": "#/$defs/pointer" }
+      }
+    },
+    "graph": {
+      "description": "Nodes and edges: two fields, each an array.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["block", "nodes", "edges"],
+      "properties": {
+        "block": { "const": "graph" },
+        "label": { "$ref": "#/$defs/label" },
+        "nodes": { "$ref": "#/$defs/pointer" },
+        "edges": { "$ref": "#/$defs/pointer" }
+      }
+    }
+  }
+}

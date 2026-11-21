@@ -210,6 +210,17 @@ export const Work = __t.object("Work", {
 });
 export type Work = __Infer<typeof Work>;
 
+export const WorkSchema = __t.object("WorkSchema", {
+  workSchemaId: __t.u64(),
+  workId: __t.u64(),
+  schemaId: __t.string(),
+  jsonSchema: __t.string(),
+  viewManifest: __t.option(__t.string()),
+  registeredBy: __t.identity(),
+  registeredAt: __t.timestamp(),
+});
+export type WorkSchema = __Infer<typeof WorkSchema>;
+
 // The tagged union or sum type for the algebraic type `WorkVisibility`.
 export const WorkVisibility = __t.enum("WorkVisibility", {
   Private: __t.unit(),

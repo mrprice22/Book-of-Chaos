@@ -422,6 +422,8 @@ function writingCalls(ids: { bookId: bigint; chapterId: bigint; blockId: bigint;
     update_work: (r) => r.updateWork({ workId, title: 'Renamed', visibility: { tag: 'Public' }, settingsJson: '{}' }),
     authorize_worker: (r) => r.authorizeWorker({ workId, worker: author.identity }),
     revoke_worker: (r) => r.revokeWorker({ workId, worker: author.identity }),
+    register_schema: (r) =>
+      r.registerSchema({ workId, schemaId: 'demo.v1', jsonSchema: '{}', viewManifest: undefined }),
   };
   return calls;
 }
@@ -483,6 +485,36 @@ for (const [shape, connect] of notSignedIn) {
     expect(rowsFor(author, books.open)).toEqual(before);
   });
 }
+
+/** The reducers a work's authorized worker may call (M16.3). Every other one refuses it. */
+const WORKER_REDUCERS = ['register_schema'];
+
+test('an authorized worker calls only the worker reducers of the work that authorized it', async () => {
+  // A worker's token is not signed in (decision 0005), so being authorized is the only
+  // thing that can let it write, and only through a worker reducer.
+  const worker = await connectAs();
+  opened.push(worker);
+  await author.conn.reducers.authorizeWorker({ workId, worker: worker.identity });
+  await waitFor(
+    () =>
+      [...author.conn.db.visibleWorkWorkers.iter()].find(
+        (row) => row.workId === workId && row.worker.toHexString() === worker.identity.toHexString(),
+      ),
+    'the worker’s authorization',
+  );
+  try {
+    const outcomes: Record<string, string> = {};
+    for (const [name, call] of Object.entries(writingCalls(openBookIds()))) {
+      outcomes[name] = await refusalFrom(call(worker.conn.reducers));
+    }
+    const expected = Object.fromEntries(
+      Object.keys(outcomes).map((name) => [name, WORKER_REDUCERS.includes(name) ? '' : NOT_SIGNED_IN]),
+    );
+    expect(outcomes).toEqual(expected);
+  } finally {
+    await author.conn.reducers.revokeWorker({ workId, worker: worker.identity });
+  }
+});
 
 test('the same calls by the signed-in owner get past the sign-in check', async () => {
   // The control. Every call above was refused before anything else was asked; here

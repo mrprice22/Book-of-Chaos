@@ -917,9 +917,657 @@ pub fn can_write_for_work(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Schemas and view manifests (M16.5)
+// ---------------------------------------------------------------------------
+
+/// A schema id is a label like a kind (`demo.sheet.v1`), only longer.
+pub const SCHEMA_ID_MAX: usize = 128;
+/// Decision 0003: a schema's JSON Schema, and a view manifest, are 64 KiB each.
+pub const JSON_SCHEMA_MAX: usize = 64 * 1024;
+pub const MANIFEST_MAX: usize = 64 * 1024;
+pub const MANIFEST_BLOCKS_MAX: usize = 100;
+pub const MANIFEST_ITEMS_MAX: usize = 50;
+pub const MANIFEST_LABEL_MAX: usize = 200;
+pub const MANIFEST_TEXT_MAX: usize = 4_000;
+pub const POINTER_MAX: usize = 1_024;
+
+/// Where the app shell can place a view (M20.3).
+pub const MANIFEST_SLOTS: &[&str] = &["main", "side", "composer"];
+
+/// One generic display block a view may use (M20.1): the keys it may carry, the keys
+/// it must carry, and the keys of which it carries exactly one.
+pub struct ManifestBlock {
+    pub name: &'static str,
+    pub allowed: &'static [&'static str],
+    pub required: &'static [&'static str],
+    pub one_of: &'static [&'static str],
+}
+
+/// The blocks, mirrored by `docs/contracts/integration/view-manifest.schema.json`. A
+/// test holds the two to the same names, keys and slots.
+pub const MANIFEST_BLOCKS: &[ManifestBlock] = &[
+    ManifestBlock {
+        name: "heading",
+        allowed: &["block", "text", "field"],
+        required: &["block"],
+        one_of: &["text", "field"],
+    },
+    ManifestBlock {
+        name: "text",
+        allowed: &["block", "label", "text", "field"],
+        required: &["block"],
+        one_of: &["text", "field"],
+    },
+    ManifestBlock {
+        name: "fields",
+        allowed: &["block", "label", "items"],
+        required: &["block", "items"],
+        one_of: &[],
+    },
+    ManifestBlock {
+        name: "list",
+        allowed: &["block", "label", "field"],
+        required: &["block", "field"],
+        one_of: &[],
+    },
+    ManifestBlock {
+        name: "tags",
+        allowed: &["block", "label", "field"],
+        required: &["block", "field"],
+        one_of: &[],
+    },
+    ManifestBlock {
+        name: "track",
+        allowed: &["block", "label", "field"],
+        required: &["block", "field"],
+        one_of: &[],
+    },
+    ManifestBlock {
+        name: "countdown",
+        allowed: &["block", "label", "field"],
+        required: &["block", "field"],
+        one_of: &[],
+    },
+    ManifestBlock {
+        name: "graph",
+        allowed: &["block", "label", "nodes", "edges"],
+        required: &["block", "nodes", "edges"],
+        one_of: &[],
+    },
+];
+
+pub fn validate_schema_id(schema_id: &str) -> Result<(), String> {
+    let well_formed = !schema_id.is_empty()
+        && schema_id.len() <= SCHEMA_ID_MAX
+        && schema_id.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+        })
+        && schema_id
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    if well_formed {
+        Ok(())
+    } else {
+        Err(format!(
+            "A schema id is up to {SCHEMA_ID_MAX} lowercase letters, digits, dots, dashes or \
+             underscores, starting with a letter or digit, such as \"demo.sheet.v1\"."
+        ))
+    }
+}
+
+/// The server checks that a schema is one, and its size, and nothing more. It never
+/// checks a document against it: that is the integration's gate, and the client's
+/// for display (docs/v0.3-scope.md).
+pub fn validate_json_schema(json_schema: &str) -> Result<(), String> {
+    if json_schema.len() > JSON_SCHEMA_MAX {
+        return Err(format!(
+            "A schema can be at most {} KiB.",
+            JSON_SCHEMA_MAX / 1024
+        ));
+    }
+    match serde_json::from_str::<serde_json::Value>(json_schema) {
+        Ok(serde_json::Value::Object(_) | serde_json::Value::Bool(_)) => Ok(()),
+        _ => Err("A schema must be a JSON Schema: a JSON object, or true or false.".to_string()),
+    }
+}
+
+/// RFC 6901: empty (the whole document), or `/`-separated tokens in which `~` is
+/// only ever `~0` or `~1`.
+pub fn is_json_pointer(pointer: &str) -> bool {
+    if pointer.is_empty() {
+        return true;
+    }
+    if !pointer.starts_with('/') {
+        return false;
+    }
+    let bytes = pointer.as_bytes();
+    bytes
+        .iter()
+        .enumerate()
+        .all(|(i, &b)| b != b'~' || matches!(bytes.get(i + 1), Some(b'0' | b'1')))
+}
+
+/// Pure: is this a view manifest every viewer's client can interpret? Checked on
+/// write, because every viewer's client runs it (docs/v0.3-scope.md).
+pub fn validate_view_manifest(manifest: &str) -> Result<(), String> {
+    use serde_json::Value;
+
+    if manifest.len() > MANIFEST_MAX {
+        return Err(format!(
+            "A view can be at most {} KiB.",
+            MANIFEST_MAX / 1024
+        ));
+    }
+    let Ok(Value::Object(top)) = serde_json::from_str::<Value>(manifest) else {
+        return Err("A view must be a JSON object.".to_string());
+    };
+    if let Some(unknown) = top
+        .keys()
+        .find(|key| !matches!(key.as_str(), "version" | "slot" | "blocks"))
+    {
+        return Err(format!(
+            "A view has no setting called \"{unknown}\". It takes version, slot and blocks."
+        ));
+    }
+    if top.get("version") != Some(&Value::from(1)) {
+        return Err("This app reads views of version 1. Set \"version\": 1.".to_string());
+    }
+    let slot = top.get("slot").and_then(Value::as_str);
+    if !slot.is_some_and(|slot| MANIFEST_SLOTS.contains(&slot)) {
+        return Err(format!(
+            "A view's slot must be one of {}.",
+            MANIFEST_SLOTS.join(", ")
+        ));
+    }
+    let blocks = match top.get("blocks") {
+        Some(Value::Array(blocks)) if !blocks.is_empty() && blocks.len() <= MANIFEST_BLOCKS_MAX => {
+            blocks
+        }
+        _ => {
+            return Err(format!(
+                "A view's blocks must be a list of 1 to {MANIFEST_BLOCKS_MAX} blocks."
+            ));
+        }
+    };
+    for (index, block) in blocks.iter().enumerate() {
+        validate_manifest_block(index + 1, block)?;
+    }
+    Ok(())
+}
+
+fn validate_manifest_block(n: usize, block: &serde_json::Value) -> Result<(), String> {
+    use serde_json::Value;
+
+    let Value::Object(block) = block else {
+        return Err(format!("Block {n} of the view must be a JSON object."));
+    };
+    let name = block.get("block").and_then(Value::as_str).unwrap_or("");
+    let Some(spec) = MANIFEST_BLOCKS.iter().find(|spec| spec.name == name) else {
+        let known: Vec<&str> = MANIFEST_BLOCKS.iter().map(|spec| spec.name).collect();
+        return Err(format!(
+            "Block {n} of the view is \"{name}\", which is not a block this app can draw. \
+             The blocks are {}.",
+            known.join(", ")
+        ));
+    };
+    let (allowed, required, one_of) = (spec.allowed, spec.required, spec.one_of);
+    let at = format!("Block {n} of the view ({name})");
+    if let Some(unknown) = block.keys().find(|key| !allowed.contains(&key.as_str())) {
+        return Err(format!(
+            "{at} has no setting called \"{unknown}\". It takes {}.",
+            allowed[1..].join(", ")
+        ));
+    }
+    if let Some(missing) = required.iter().find(|key| !block.contains_key(**key)) {
+        return Err(format!("{at} needs a \"{missing}\"."));
+    }
+    if !one_of.is_empty()
+        && one_of
+            .iter()
+            .filter(|key| block.contains_key(**key))
+            .count()
+            != 1
+    {
+        return Err(format!(
+            "{at} needs exactly one of {}.",
+            one_of.join(" or ")
+        ));
+    }
+    for (key, value) in block {
+        match key.as_str() {
+            "block" => {}
+            "label" => check_manifest_string(&at, key, value, MANIFEST_LABEL_MAX)?,
+            "text" => {
+                let max = if name == "heading" {
+                    MANIFEST_LABEL_MAX
+                } else {
+                    MANIFEST_TEXT_MAX
+                };
+                check_manifest_string(&at, key, value, max)?;
+            }
+            "field" | "nodes" | "edges" => check_manifest_pointer(&at, key, value)?,
+            "items" => {
+                let items = match value {
+                    Value::Array(items)
+                        if !items.is_empty() && items.len() <= MANIFEST_ITEMS_MAX =>
+                    {
+                        items
+                    }
+                    _ => {
+                        return Err(format!(
+                            "{at}'s items must be a list of 1 to {MANIFEST_ITEMS_MAX} items."
+                        ));
+                    }
+                };
+                for (i, item) in items.iter().enumerate() {
+                    let item_at = format!("{at}, item {}", i + 1);
+                    let Value::Object(item) = item else {
+                        return Err(format!("{item_at} must be a JSON object."));
+                    };
+                    if item.len() != 2 || !item.contains_key("label") || !item.contains_key("field")
+                    {
+                        return Err(format!(
+                            "{item_at} must have a label and a field, and nothing else."
+                        ));
+                    }
+                    check_manifest_string(&item_at, "label", &item["label"], MANIFEST_LABEL_MAX)?;
+                    check_manifest_pointer(&item_at, "field", &item["field"])?;
+                }
+            }
+            _ => unreachable!("keys were checked against the block's allowed keys"),
+        }
+    }
+    Ok(())
+}
+
+fn check_manifest_string(
+    at: &str,
+    key: &str,
+    value: &serde_json::Value,
+    max: usize,
+) -> Result<(), String> {
+    match value.as_str() {
+        Some(text) if !text.trim().is_empty() && text.chars().count() <= max => Ok(()),
+        _ => Err(format!(
+            "{at}'s {key} must be text of 1 to {max} characters."
+        )),
+    }
+}
+
+fn check_manifest_pointer(at: &str, key: &str, value: &serde_json::Value) -> Result<(), String> {
+    match value.as_str() {
+        Some(pointer) if pointer.len() <= POINTER_MAX && is_json_pointer(pointer) => Ok(()),
+        _ => Err(format!(
+            "{at}'s {key} must be a JSON Pointer into the document, such as \"/name\"."
+        )),
+    }
+}
+
+/// Pure: `register_schema`. Authorization first (the owner, or an authorized worker,
+/// by `can_write_for_work`), then the inputs.
+pub fn can_register_schema(
+    signed_in: bool,
+    is_owner: bool,
+    is_authorized_worker: bool,
+    schema_id: &str,
+    json_schema: &str,
+    view_manifest: Option<&str>,
+) -> Result<(), String> {
+    can_write_for_work(signed_in, is_owner, is_authorized_worker)?;
+    validate_schema_id(schema_id)?;
+    validate_json_schema(json_schema)?;
+    if let Some(manifest) = view_manifest {
+        validate_view_manifest(manifest)?;
+    }
+    Ok(())
+}
+
+/// Pure: registering a schema id the work already has. Documents are immutable and
+/// tagged with their schema id (M18.1), so a schema id names one schema for good:
+/// the same schema again is fine, and a different one is refused. The view is only
+/// how documents are drawn, so it may be replaced. JSON is compared as values, so
+/// whitespace and key order do not count as a change.
+pub fn can_reregister_schema(
+    schema_id: &str,
+    existing: &str,
+    proposed: &str,
+) -> Result<(), String> {
+    let parse = |text: &str| serde_json::from_str::<serde_json::Value>(text).ok();
+    if parse(existing).is_some() && parse(existing) == parse(proposed) {
+        Ok(())
+    } else {
+        Err(format!(
+            "\"{schema_id}\" is already registered on this work with a different schema. \
+             Register the change under a new schema id, such as \"{schema_id}.v2\"."
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const GOOD_VIEW: &str = r#"{
+        "version": 1,
+        "slot": "side",
+        "blocks": [
+            {"block": "heading", "text": "Sheet"},
+            {"block": "text", "label": "About", "field": "/about"},
+            {"block": "fields", "items": [{"label": "Speed", "field": "/stats/speed"}]},
+            {"block": "list", "field": "/items"},
+            {"block": "tags", "label": "Tags", "field": "/tags"},
+            {"block": "track", "label": "Boxes", "field": "/boxes"},
+            {"block": "countdown", "field": "/clock"},
+            {"block": "graph", "nodes": "/map/nodes", "edges": "/map/edges"},
+            {"block": "text", "text": "Fixed words, and a pointer to the whole document:"},
+            {"block": "text", "field": ""},
+            {"block": "list", "field": "/a~1b/c~0d/0"}
+        ]
+    }"#;
+
+    #[test]
+    fn a_view_using_every_block_is_accepted() {
+        assert_eq!(validate_view_manifest(GOOD_VIEW), Ok(()));
+        for slot in MANIFEST_SLOTS {
+            let view = format!(
+                r#"{{"version":1,"slot":"{slot}","blocks":[{{"block":"tags","field":"/t"}}]}}"#
+            );
+            assert_eq!(validate_view_manifest(&view), Ok(()), "{slot}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_view_is_refused() {
+        let one = |block: &str| format!(r#"{{"version":1,"slot":"main","blocks":[{block}]}}"#);
+        // (manifest, a word the message must contain, why)
+        let cases: Vec<(String, &str, &str)> = vec![
+            ("[]".into(), "JSON object", "not an object"),
+            ("{".into(), "JSON object", "not JSON"),
+            (
+                one(r#"{"block":"chart","field":"/x"}"#),
+                "\"chart\"",
+                "an unknown block",
+            ),
+            (one(r#"{"field":"/x"}"#), "not a block", "no block name"),
+            (
+                one(r#"{"block":"list","field":"x"}"#),
+                "JSON Pointer",
+                "a field that is not a pointer",
+            ),
+            (
+                one(r#"{"block":"list","field":"/a~2"}"#),
+                "JSON Pointer",
+                "a bad escape",
+            ),
+            (
+                one(r#"{"block":"list","field":"/a~"}"#),
+                "JSON Pointer",
+                "a dangling escape",
+            ),
+            (
+                one(r#"{"block":"list","field":3}"#),
+                "JSON Pointer",
+                "a field that is a number",
+            ),
+            (
+                one(r#"{"block":"graph","nodes":"/n","edges":"e"}"#),
+                "edges",
+                "a bad edges pointer",
+            ),
+            (
+                one(r#"{"block":"fields","items":[{"label":"A","field":"a"}]}"#),
+                "item 1",
+                "a bad pointer inside items",
+            ),
+            (one(r#"{"block":"fields","items":[]}"#), "items", "no items"),
+            (
+                one(r#"{"block":"fields","items":[{"label":"A","field":"/a","x":1}]}"#),
+                "nothing else",
+                "an extra key on an item",
+            ),
+            (
+                one(r#"{"block":"list"}"#),
+                "needs a \"field\"",
+                "a missing field",
+            ),
+            (
+                one(r#"{"block":"heading"}"#),
+                "exactly one",
+                "a heading with neither",
+            ),
+            (
+                one(r#"{"block":"heading","text":"A","field":"/a"}"#),
+                "exactly one",
+                "a heading with both",
+            ),
+            (
+                one(r#"{"block":"list","field":"/a","colour":"red"}"#),
+                "colour",
+                "an unknown key",
+            ),
+            (
+                one(r#"{"block":"list","field":"/a","label":""}"#),
+                "label",
+                "an empty label",
+            ),
+            (
+                one(&format!(
+                    r#"{{"block":"heading","text":"{}"}}"#,
+                    "h".repeat(MANIFEST_LABEL_MAX + 1)
+                )),
+                "1 to 200",
+                "a heading that is too long",
+            ),
+            (
+                r#"{"version":1,"slot":"footer","blocks":[]}"#.into(),
+                "slot",
+                "an unknown slot",
+            ),
+            (r#"{"version":1,"blocks":[]}"#.into(), "slot", "no slot"),
+            (
+                r#"{"version":2,"slot":"main","blocks":[]}"#.into(),
+                "version 1",
+                "a later version",
+            ),
+            (
+                r#"{"slot":"main","blocks":[]}"#.into(),
+                "version 1",
+                "no version",
+            ),
+            (
+                r#"{"version":1,"slot":"main","blocks":[]}"#.into(),
+                "1 to 100",
+                "no blocks",
+            ),
+            (
+                r#"{"version":1,"slot":"main","blocks":[],"theme":"x"}"#.into(),
+                "theme",
+                "an unknown top-level key",
+            ),
+            (
+                format!(
+                    r#"{{"version":1,"slot":"main","blocks":[{}]}}"#,
+                    vec![r#"{"block":"tags","field":"/t"}"#; MANIFEST_BLOCKS_MAX + 1].join(",")
+                ),
+                "1 to 100",
+                "too many blocks",
+            ),
+            (
+                format!(
+                    r#"{{"version":1,"slot":"main","blocks":[],"x":"{}"}}"#,
+                    "a".repeat(MANIFEST_MAX)
+                ),
+                "KiB",
+                "an oversized manifest",
+            ),
+        ];
+        for (manifest, word, why) in cases {
+            let err = validate_view_manifest(&manifest).unwrap_err();
+            assert!(err.contains(word), "{why}: {err:?} should mention {word:?}");
+        }
+    }
+
+    #[test]
+    fn the_contract_file_describes_the_same_view_as_the_validator() {
+        // docs/contracts/integration/ is what integrations build against (M21). If it and
+        // the validator drift, a manifest written to the contract is refused, or worse,
+        // one the contract forbids is accepted and every viewer's client has to cope.
+        use serde_json::Value;
+        let schema: Value = serde_json::from_str(include_str!(
+            "../../docs/contracts/integration/view-manifest.schema.json"
+        ))
+        .expect("the contract's schema is JSON");
+        let strings = |v: &Value| -> Vec<String> {
+            let mut out: Vec<String> = v
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|s| s.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            out.sort();
+            out
+        };
+        let sorted = |v: &[&str]| -> Vec<String> {
+            let mut out: Vec<String> = v.iter().map(|s| s.to_string()).collect();
+            out.sort();
+            out
+        };
+
+        assert_eq!(
+            strings(&schema["properties"]["slot"]["enum"]),
+            sorted(MANIFEST_SLOTS)
+        );
+        assert_eq!(
+            schema["properties"]["blocks"]["maxItems"],
+            MANIFEST_BLOCKS_MAX
+        );
+
+        let defs = &schema["$defs"];
+        let refs: Vec<&str> = defs["block"]["oneOf"]
+            .as_array()
+            .expect("block is a oneOf")
+            .iter()
+            .filter_map(|r| r["$ref"].as_str()?.strip_prefix("#/$defs/"))
+            .collect();
+        assert_eq!(
+            refs.len(),
+            MANIFEST_BLOCKS.len(),
+            "one definition per block"
+        );
+        for def_name in refs {
+            let def = &defs[def_name];
+            let name = def["properties"]["block"]["const"]
+                .as_str()
+                .expect("a block const");
+            let spec = MANIFEST_BLOCKS
+                .iter()
+                .find(|spec| spec.name == name)
+                .unwrap_or_else(|| panic!("the contract has a block the validator lacks: {name}"));
+            let (allowed, required, one_of) = (spec.allowed, spec.required, spec.one_of);
+            let mut keys: Vec<String> = def["properties"]
+                .as_object()
+                .expect("properties")
+                .keys()
+                .cloned()
+                .collect();
+            keys.sort();
+            assert_eq!(keys, sorted(allowed), "{name}: keys");
+            assert_eq!(
+                strings(&def["required"]),
+                sorted(required),
+                "{name}: required"
+            );
+            assert_eq!(def["additionalProperties"], false, "{name}: closed");
+            let alternatives: Vec<String> = def["oneOf"]
+                .as_array()
+                .map(|a| a.iter().flat_map(|alt| strings(&alt["required"])).collect())
+                .unwrap_or_default();
+            let mut alternatives = alternatives;
+            alternatives.sort();
+            assert_eq!(alternatives, sorted(one_of), "{name}: exactly one of");
+        }
+    }
+
+    #[test]
+    fn json_pointers_follow_rfc_6901() {
+        for ok in [
+            "",
+            "/",
+            "/a",
+            "/a/b",
+            "/a~0b",
+            "/a~1b",
+            "/0",
+            "/ spaces ok ",
+        ] {
+            assert!(is_json_pointer(ok), "{ok:?}");
+        }
+        for bad in ["a", "a/b", "#/a", "/a~", "/a~2", "/~x"] {
+            assert!(!is_json_pointer(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn schema_ids_and_schemas_are_checked_but_never_applied() {
+        assert_eq!(validate_schema_id("demo.sheet.v1"), Ok(()));
+        for bad in ["", "Demo", ".x", "a b", &"s".repeat(SCHEMA_ID_MAX + 1)] {
+            assert!(
+                validate_schema_id(bad).unwrap_err().contains("schema id"),
+                "{bad:?}"
+            );
+        }
+        for ok in ["{}", "true", "false", r#"{"type":"object"}"#] {
+            assert_eq!(validate_json_schema(ok), Ok(()), "{ok}");
+        }
+        for bad in ["", "[]", "1", "\"x\"", "{"] {
+            assert!(
+                validate_json_schema(bad)
+                    .unwrap_err()
+                    .contains("JSON Schema"),
+                "{bad:?}"
+            );
+        }
+        let big = format!(r#"{{"x":"{}"}}"#, "a".repeat(JSON_SCHEMA_MAX));
+        assert!(validate_json_schema(&big).unwrap_err().contains("KiB"));
+    }
+
+    #[test]
+    fn registering_a_schema_checks_who_before_what() {
+        let ok = can_register_schema(true, true, false, "demo.v1", "{}", Some(GOOD_VIEW));
+        assert_eq!(ok, Ok(()), "the owner");
+        let ok = can_register_schema(false, false, true, "demo.v1", "{}", None);
+        assert_eq!(ok, Ok(()), "a worker, with no view");
+        // A stranger with garbage hears only that they are a stranger.
+        assert_eq!(
+            can_register_schema(true, false, false, "BAD", "[", Some("[")),
+            Err(NOT_WORK_WRITER.to_string())
+        );
+        assert_eq!(
+            can_register_schema(false, false, false, "BAD", "[", Some("[")),
+            Err(NOT_SIGNED_IN.to_string())
+        );
+        assert!(
+            can_register_schema(true, true, false, "demo.v1", "{}", Some(r#"{"version":1}"#))
+                .unwrap_err()
+                .contains("slot")
+        );
+    }
+
+    #[test]
+    fn a_schema_id_names_one_schema_for_good() {
+        assert_eq!(can_reregister_schema("d.v1", "{}", "{}"), Ok(()));
+        assert_eq!(
+            can_reregister_schema("d.v1", r#"{"a":1,"b":2}"#, r#"{ "b": 2, "a": 1 }"#),
+            Ok(()),
+            "the same schema, written differently"
+        );
+        let err = can_reregister_schema("d.v1", r#"{"a":1}"#, r#"{"a":2}"#).unwrap_err();
+        assert!(err.contains("d.v1.v2"), "{err}");
+    }
 
     #[test]
     fn kinds_are_plain_lowercase_labels() {

@@ -217,6 +217,105 @@ test('a stranger cannot see who writes for a work', async () => {
   expect(authorizationsOf(stranger, work.workId)).toEqual([]);
 });
 
+// ---------------------------------------------------------------------------
+// Schemas and views (M16.5)
+// ---------------------------------------------------------------------------
+
+/** The exact text of `rules::NOT_WORK_WRITER`. */
+const NOT_WORK_WRITER = 'Only the owner of this work, or a worker it authorized, can do that.';
+const NOT_SIGNED_IN = 'Sign in to make changes.';
+
+const SCHEMA = JSON.stringify({ type: 'object', properties: { tags: { type: 'array' } } });
+const VIEW = JSON.stringify({
+  version: 1,
+  slot: 'side',
+  blocks: [
+    { block: 'heading', text: 'A demo panel' },
+    { block: 'tags', label: 'Tags', field: '/tags' },
+  ],
+});
+
+function schemasOf(caller: Caller, workId: bigint) {
+  return [...caller.conn.db.visibleWorkSchemas.iter()].filter((row) => row.workId === workId);
+}
+
+test('a schema and its view are read by whoever can read the work', async () => {
+  const publicWork = await makeWork(PUBLIC);
+  const privateWork = await makeWork(PRIVATE);
+  for (const work of [publicWork, privateWork]) {
+    await owner.conn.reducers.registerSchema({
+      workId: work.workId,
+      schemaId: 'demo.sheet.v1',
+      jsonSchema: SCHEMA,
+      viewManifest: VIEW,
+    });
+  }
+  const mine = await waitFor(() => schemasOf(owner, privateWork.workId)[0], 'the private schema');
+  expect(mine.schemaId).toBe('demo.sheet.v1');
+  expect(mine.viewManifest).toBe(VIEW);
+
+  const anon = await subscribed(connectAs());
+  const theirs = await waitFor(() => schemasOf(anon, publicWork.workId)[0], 'the public schema');
+  expect(theirs.jsonSchema).toBe(SCHEMA);
+  expect(schemasOf(anon, privateWork.workId), 'a private work keeps its schemas').toEqual([]);
+});
+
+test('a worker registers a schema, and is refused from its very next call once revoked', async () => {
+  const work = await makeWork(PRIVATE);
+  const worker = await connectWorker();
+  await owner.conn.reducers.authorizeWorker({ workId: work.workId, worker: worker.identity });
+  await waitFor(() => workOf(worker, work.workId), 'the work, for its worker');
+
+  const register = (schemaId: string) =>
+    refusalFrom(
+      worker.conn.reducers.registerSchema({ workId: work.workId, schemaId, jsonSchema: SCHEMA, viewManifest: VIEW }),
+    );
+  // The worker's token is not signed in (decision 0005), and it writes anyway.
+  expect(await register('demo.first.v1')).toBe('');
+  await waitFor(() => schemasOf(owner, work.workId)[0], 'the worker’s schema');
+  expect(schemasOf(owner, work.workId)[0]?.registeredBy.toHexString()).toBe(worker.identity.toHexString());
+
+  await owner.conn.reducers.revokeWorker({ workId: work.workId, worker: worker.identity });
+  // No waiting for the revocation to reach anyone: the next call is the test.
+  expect(await register('demo.second.v1')).toBe(NOT_SIGNED_IN);
+  expect(schemasOf(owner, work.workId).map((row) => row.schemaId)).toEqual(['demo.first.v1']);
+});
+
+test('register_schema is refused for a stranger, and for a worker of another work', async () => {
+  const work = await makeWork(PUBLIC);
+  const elsewhere = await makeWork(PUBLIC);
+  const stranger = await subscribed(connectSignedIn(issuer));
+  const otherWorker = await connectWorker();
+  await owner.conn.reducers.authorizeWorker({ workId: elsewhere.workId, worker: otherWorker.identity });
+  await waitFor(() => (authorizationsOf(otherWorker, elsewhere.workId).length === 1 ? true : undefined), 'authorized');
+
+  const args = { workId: work.workId, schemaId: 'demo.v1', jsonSchema: SCHEMA, viewManifest: undefined };
+  expect(await refusalFrom(stranger.conn.reducers.registerSchema(args))).toBe(NOT_WORK_WRITER);
+  expect(await refusalFrom(otherWorker.conn.reducers.registerSchema(args))).toBe(NOT_SIGNED_IN);
+  // The control: the same call, from the owner.
+  expect(await refusalFrom(owner.conn.reducers.registerSchema(args))).toBe('');
+});
+
+test('a malformed view, or a changed schema under an old id, is refused', async () => {
+  const work = await makeWork(PRIVATE);
+  const register = (schemaId: string, jsonSchema: string, viewManifest?: string) =>
+    refusalFrom(owner.conn.reducers.registerSchema({ workId: work.workId, schemaId, jsonSchema, viewManifest }));
+  const withBlock = (block: object) => JSON.stringify({ version: 1, slot: 'main', blocks: [block] });
+
+  expect(await register('demo.v1', SCHEMA, withBlock({ block: 'chart', field: '/x' }))).toContain('"chart"');
+  expect(await register('demo.v1', SCHEMA, withBlock({ block: 'list', field: 'x' }))).toContain('JSON Pointer');
+  expect(await register('demo.v1', SCHEMA, JSON.stringify({ version: 1, slot: 'footer', blocks: [] }))).toContain(
+    'slot',
+  );
+  expect(await register('demo.v1', SCHEMA, withBlock({ block: 'list', field: '/x' })), 'the control').toBe('');
+
+  // The same schema again replaces the view. A different one under the same id does not.
+  expect(await register('demo.v1', SCHEMA, VIEW)).toBe('');
+  await waitFor(() => (schemasOf(owner, work.workId)[0]?.viewManifest === VIEW ? true : undefined), 'the new view');
+  expect(await register('demo.v1', '{"type":"string"}')).toContain('demo.v1.v2');
+  expect(schemasOf(owner, work.workId)).toHaveLength(1);
+});
+
 test('the work tables themselves cannot be subscribed to, only the views', async () => {
   const raw = async (sql: string) => {
     const anon = await connectAs();
@@ -234,4 +333,6 @@ test('the work tables themselves cannot be subscribed to, only the views', async
   expect(await raw('SELECT * FROM visible_work_workers'), 'the control').toBe('applied');
   expect(await raw('SELECT * FROM works')).toBe('refused');
   expect(await raw('SELECT * FROM work_workers')).toBe('refused');
+  expect(await raw('SELECT * FROM visible_work_schemas'), 'the control').toBe('applied');
+  expect(await raw('SELECT * FROM work_schemas')).toBe('refused');
 });

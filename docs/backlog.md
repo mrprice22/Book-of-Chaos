@@ -611,9 +611,11 @@ M16–M19 below are amended where a record changed their shape.
       leaves no row, and a rejection of every writing reducer by four not-signed-in
       shapes (an anonymous token, SpacetimeAuth's anonymous login, which is also a
       worker's shape, an untrusted issuer, a wrong audience). Watched failing three ways.
-      There are no worker reducers yet (they arrive with M16.3 and M19.3), so "a worker
-      may call only its works' worker reducers" is here only as "a worker calls no writing
-      reducer". Published to Maincloud 2026-11-20 by the human (`deploy.sh remote`): the
+      There were no worker reducers yet, so "a worker may call only its works' worker
+      reducers" was here only as "a worker calls no writing reducer". M16.5 added the
+      first, `register_schema`, and with it the whole clause: `anonymous` shows an
+      authorized worker refused by every writing reducer but that one, and `works` shows
+      a worker of another work refused by it too. Published to Maincloud 2026-11-20 by the human (`deploy.sh remote`): the
       migration applied in place, as it had locally (the column added, eight tables made
       private, rows kept)
 
@@ -640,7 +642,7 @@ own private branches.
       first is M16.5's `register_schema`, so its live test carries it
 - [x] **M16.4** Fork policy in `settings_json` (open or off, caps per user and per day),
       validated in `rules.rs` as pure functions with table-driven tests
-- [ ] **M16.5** `work_schemas`: `register_schema`, by the owner or an authorized worker,
+- [x] **M16.5** `work_schemas`: `register_schema`, by the owner or an authorized worker,
       stores a `schema_id`, its JSON Schema and an optional view manifest. The manifest's
       shape is written as `docs/contracts/integration/view-manifest.schema.json`, and is
       checked on write by a pure function in `rules.rs` with table-driven tests (an unknown
