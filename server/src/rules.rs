@@ -721,9 +721,198 @@ pub fn grade_quiz(
     })
 }
 
+// ---------------------------------------------------------------------------
+// Works (M16)
+// ---------------------------------------------------------------------------
+
+/// A kind is a label, not a type the core knows: lowercase ASCII letters and
+/// digits, with `.`, `_` or `-` inside, starting with a letter or digit, at most
+/// this long. Short and plain so it can sit in a URL or a log line unescaped.
+pub const KIND_MAX: usize = 64;
+
+/// A work's `settings_json`. Settings are a handful of switches and caps, so this
+/// is far below decision 0003's 256 KiB general rule for free text.
+pub const SETTINGS_MAX: usize = 16 * 1024;
+
+/// The one refusal a non-owner gets from a work reducer, whatever they sent.
+pub const NOT_WORK_OWNER: &str = "Only the owner of this work can change it.";
+
+pub fn require_work_owner(is_owner: bool) -> Result<(), String> {
+    if is_owner {
+        Ok(())
+    } else {
+        Err(NOT_WORK_OWNER.to_string())
+    }
+}
+
+pub fn validate_kind(kind: &str) -> Result<(), String> {
+    let well_formed = !kind.is_empty()
+        && kind.len() <= KIND_MAX
+        && kind.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+        })
+        && kind
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    if well_formed {
+        Ok(())
+    } else {
+        Err(format!(
+            "A kind is up to {KIND_MAX} lowercase letters, digits, dots, dashes or underscores, \
+             starting with a letter or digit, such as \"demo\"."
+        ))
+    }
+}
+
+/// Settings must be a JSON object. Which keys the core reads from it, and what
+/// they must hold, is M16.4's fork policy. Anything else in it is the work's own.
+pub fn validate_settings(settings_json: &str) -> Result<(), String> {
+    if settings_json.len() > SETTINGS_MAX {
+        return Err(format!(
+            "Settings can be at most {} KiB.",
+            SETTINGS_MAX / 1024
+        ));
+    }
+    match serde_json::from_str::<serde_json::Value>(settings_json) {
+        Ok(serde_json::Value::Object(_)) => Ok(()),
+        _ => Err("Settings must be a JSON object, such as {}.".to_string()),
+    }
+}
+
+/// Pure: inputs of `create_work`. The creator is the owner, so there is no owner
+/// check to make.
+pub fn can_create_work(kind: &str, title: &str, settings_json: &str) -> Result<(), String> {
+    validate_kind(kind)?;
+    validate_title(title)?;
+    validate_settings(settings_json)?;
+    Ok(())
+}
+
+/// Pure: `update_work`. Authorization first, then inputs.
+pub fn can_update_work(is_owner: bool, title: &str, settings_json: &str) -> Result<(), String> {
+    require_work_owner(is_owner)?;
+    validate_title(title)?;
+    validate_settings(settings_json)?;
+    Ok(())
+}
+
+/// Pure: may this caller read this work? Its owner may, and anyone may read a
+/// public one, signed in or not (docs/v0.3-scope.md: anonymous visitors browse
+/// public works). Authorized workers join in M16.3.
+pub fn can_read_work(is_owner: bool, is_public: bool) -> bool {
+    is_owner || is_public
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kinds_are_plain_lowercase_labels() {
+        for ok in [
+            "demo",
+            "a",
+            "demo.v2",
+            "my-kind",
+            "my_kind",
+            "0day",
+            &"k".repeat(KIND_MAX),
+        ] {
+            assert_eq!(validate_kind(ok), Ok(()), "{ok:?} should be a kind");
+        }
+        for bad in [
+            "",
+            "Demo",
+            "-demo",
+            ".demo",
+            "_demo",
+            "de mo",
+            "démo",
+            "demo/x",
+            &"k".repeat(KIND_MAX + 1),
+        ] {
+            let err = validate_kind(bad).unwrap_err();
+            assert!(
+                err.contains("lowercase"),
+                "{bad:?}: unhelpful message: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn settings_are_a_json_object_under_the_cap() {
+        assert_eq!(validate_settings("{}"), Ok(()));
+        assert_eq!(
+            validate_settings(r#"{"anything": [1, 2], "nested": {"a": null}}"#),
+            Ok(())
+        );
+        for bad in ["", "null", "[]", "42", "\"{}\"", "{", "{} {}"] {
+            let err = validate_settings(bad).unwrap_err();
+            assert!(
+                err.contains("JSON object"),
+                "{bad:?}: unhelpful message: {err}"
+            );
+        }
+        let at_cap = format!(r#"{{"x":"{}"}}"#, "a".repeat(SETTINGS_MAX - 8));
+        assert_eq!(at_cap.len(), SETTINGS_MAX);
+        assert_eq!(validate_settings(&at_cap), Ok(()));
+        let over = format!(r#"{{"x":"{}"}}"#, "a".repeat(SETTINGS_MAX - 7));
+        assert!(validate_settings(&over).unwrap_err().contains("KiB"));
+    }
+
+    #[test]
+    fn creating_a_work_checks_kind_then_title_then_settings() {
+        assert_eq!(can_create_work("demo", "A work", "{}"), Ok(()));
+        assert!(can_create_work("Bad", "", "").unwrap_err().contains("kind"));
+        assert!(
+            can_create_work("demo", "  ", "")
+                .unwrap_err()
+                .contains("title")
+        );
+        assert!(
+            can_create_work("demo", "A work", "")
+                .unwrap_err()
+                .contains("JSON object")
+        );
+    }
+
+    #[test]
+    fn only_the_owner_updates_a_work() {
+        assert_eq!(can_update_work(true, "Renamed", "{}"), Ok(()));
+        assert_eq!(
+            can_update_work(false, "Renamed", "{}"),
+            Err(NOT_WORK_OWNER.to_string())
+        );
+    }
+
+    #[test]
+    fn a_non_owner_learns_nothing_from_a_bad_update() {
+        // Ownership is checked before the inputs, so garbage from a stranger gets the
+        // same answer as a valid call from one.
+        assert_eq!(
+            can_update_work(false, "", "not json"),
+            Err(NOT_WORK_OWNER.to_string())
+        );
+        assert!(
+            can_update_work(true, "", "{}")
+                .unwrap_err()
+                .contains("title")
+        );
+        assert!(
+            can_update_work(true, "Renamed", "[]")
+                .unwrap_err()
+                .contains("JSON object")
+        );
+    }
+
+    #[test]
+    fn a_work_is_read_by_its_owner_and_by_anyone_once_public() {
+        assert!(can_read_work(true, false));
+        assert!(can_read_work(true, true));
+        assert!(can_read_work(false, true));
+        assert!(!can_read_work(false, false));
+    }
 
     #[test]
     fn a_signed_in_reader_reads_every_book() {

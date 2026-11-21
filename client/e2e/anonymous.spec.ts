@@ -32,6 +32,8 @@ const opened: Caller[] = [];
 
 /** Book ids made by `author`, one per visibility case. */
 let books: { open: bigint; closed: bigint; openDraft: bigint };
+/** A work made by `author`, so the work reducers have a real row to name. */
+let workId: bigint;
 
 async function waitFor<T>(find: () => T | undefined, what: string): Promise<T> {
   for (let attempt = 0; attempt < 100; attempt++) {
@@ -130,6 +132,16 @@ test.beforeAll(async () => {
     closed: await makeBook('Closed', true, false),
     openDraft: await makeBook('Open draft', false, true),
   };
+  const workTitle = `Work ${uniqueSub('work')}`;
+  await author.conn.reducers.createWork({
+    kind: 'demo',
+    title: workTitle,
+    visibility: { tag: 'Public' },
+    settingsJson: '{}',
+  });
+  workId = (
+    await waitFor(() => [...author.conn.db.visibleWorks.iter()].find((w) => w.title === workTitle), workTitle)
+  ).workId;
 });
 
 test.afterAll(async () => {
@@ -363,8 +375,8 @@ const NOT_SIGNED_IN = 'Sign in to make changes.';
  * refusal (ownership, validation), so only that check can produce `NOT_SIGNED_IN`.
  * A reducer added to the module and missing here is caught by the count below.
  */
-function writingCalls(ids: { bookId: bigint; chapterId: bigint; blockId: bigint }) {
-  const { bookId, chapterId, blockId } = ids;
+function writingCalls(ids: { bookId: bigint; chapterId: bigint; blockId: bigint; workId: bigint }) {
+  const { bookId, chapterId, blockId, workId } = ids;
   const calls: Record<string, (r: DbConnection['reducers']) => Promise<void>> = {
     claim_username: (r) => r.claimUsername({ username: `a${uniqueSub('u').replace(/-/g, '')}` }),
     create_book: (r) => r.createBook({ title: 'Anonymous book', description: '' }),
@@ -405,6 +417,9 @@ function writingCalls(ids: { bookId: bigint; chapterId: bigint; blockId: bigint 
       }),
     complete_block: (r) => r.completeBlock({ blockId }),
     submit_quiz: (r) => r.submitQuiz({ blockId, answers: [] }),
+    create_work: (r) =>
+      r.createWork({ kind: 'demo', title: 'Anonymous work', visibility: { tag: 'Public' }, settingsJson: '{}' }),
+    update_work: (r) => r.updateWork({ workId, title: 'Renamed', visibility: { tag: 'Public' }, settingsJson: '{}' }),
   };
   return calls;
 }
@@ -424,7 +439,7 @@ function openBookIds() {
   const chapter = [...db.visibleChapters.iter()].find((c) => c.bookId === books.open);
   const block = chapter && [...db.visibleBlocks.iter()].find((b) => b.chapterId === chapter.chapterId);
   if (!chapter || !block) throw new Error('the open book has no chapter or block');
-  return { bookId: books.open, chapterId: chapter.chapterId, blockId: block.blockId };
+  return { bookId: books.open, chapterId: chapter.chapterId, blockId: block.blockId, workId };
 }
 
 test('the list of writing reducers is every reducer the module has', async () => {
@@ -477,7 +492,7 @@ test('the same calls by the signed-in owner get past the sign-in check', async (
   const block = chapter && [...db.visibleBlocks.iter()].find((b) => b.chapterId === chapter.chapterId);
   if (!chapter || !block) throw new Error('the control book has no chapter or block');
   for (const [name, call] of Object.entries(
-    writingCalls({ bookId, chapterId: chapter.chapterId, blockId: block.blockId }),
+    writingCalls({ bookId, chapterId: chapter.chapterId, blockId: block.blockId, workId }),
   )) {
     expect(await refusalFrom(call(author.conn.reducers)), name).not.toBe(NOT_SIGNED_IN);
   }

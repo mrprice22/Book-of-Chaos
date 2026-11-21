@@ -11,6 +11,7 @@ import CompleteBlockReducer from "../complete_block_reducer";
 import CreateBlockReducer from "../create_block_reducer";
 import CreateBookReducer from "../create_book_reducer";
 import CreateChapterReducer from "../create_chapter_reducer";
+import CreateWorkReducer from "../create_work_reducer";
 import DeleteBlockReducer from "../delete_block_reducer";
 import PublishBookReducer from "../publish_book_reducer";
 import ReorderChaptersReducer from "../reorder_chapters_reducer";
@@ -22,12 +23,14 @@ import SubmitQuizReducer from "../submit_quiz_reducer";
 import UpdateBlockReducer from "../update_block_reducer";
 import UpdateBookReducer from "../update_book_reducer";
 import UpdateChapterReducer from "../update_chapter_reducer";
+import UpdateWorkReducer from "../update_work_reducer";
 
 export type ClaimUsernameParams = __Infer<typeof ClaimUsernameReducer>;
 export type CompleteBlockParams = __Infer<typeof CompleteBlockReducer>;
 export type CreateBlockParams = __Infer<typeof CreateBlockReducer>;
 export type CreateBookParams = __Infer<typeof CreateBookReducer>;
 export type CreateChapterParams = __Infer<typeof CreateChapterReducer>;
+export type CreateWorkParams = __Infer<typeof CreateWorkReducer>;
 export type DeleteBlockParams = __Infer<typeof DeleteBlockReducer>;
 export type PublishBookParams = __Infer<typeof PublishBookReducer>;
 export type ReorderChaptersParams = __Infer<typeof ReorderChaptersReducer>;
@@ -39,4 +42,5 @@ export type SubmitQuizParams = __Infer<typeof SubmitQuizReducer>;
 export type UpdateBlockParams = __Infer<typeof UpdateBlockReducer>;
 export type UpdateBookParams = __Infer<typeof UpdateBookReducer>;
 export type UpdateChapterParams = __Infer<typeof UpdateChapterReducer>;
+export type UpdateWorkParams = __Infer<typeof UpdateWorkReducer>;
 

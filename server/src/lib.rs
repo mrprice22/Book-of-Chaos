@@ -349,6 +349,42 @@ pub struct SignedIn {
     pub first_seen: Timestamp,
 }
 
+/// Who may see a work (M16.2). A private work is its owner's alone. A public one
+/// is readable by anyone, including a caller who is not signed in.
+#[derive(SpacetimeType, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkVisibility {
+    Private,
+    Public,
+}
+
+/// A work of any kind (docs/v0.3-scope.md, M16). The core stores, permissions and
+/// syncs it, and never interprets it: `kind` is a label the integration that
+/// generates the work chooses, and no code here branches on its value.
+///
+/// Private, behind `visible_works`, so a private work reaches no one but its owner
+/// (decision 0001's pattern).
+#[spacetimedb::table(accessor = works)]
+pub struct Work {
+    #[primary_key]
+    #[auto_inc]
+    pub work_id: u64,
+    /// The creator, and the only owner. Ownership transfer is not in scope.
+    #[index(btree)]
+    pub owner: Identity,
+    /// Fixed at creation. Schemas and views are registered against a work, so a
+    /// kind that changed afterwards would leave them describing something else.
+    pub kind: String,
+    pub title: String,
+    /// Indexed because `visible_works` reaches public works through it.
+    #[index(btree)]
+    pub visibility: WorkVisibility,
+    /// A JSON object. The core reads its own keys from it (the fork policy, M16.4)
+    /// and ignores the rest.
+    pub settings_json: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
 // ---------------------------------------------------------------------------
 // Lifecycle reducers
 // ---------------------------------------------------------------------------
@@ -519,6 +555,70 @@ fn find_book(ctx: &ReducerContext, book_id: u64) -> Result<Book, String> {
         .book_id()
         .find(book_id)
         .ok_or_else(|| "That book no longer exists.".to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Work reducers (M16)
+// ---------------------------------------------------------------------------
+
+/// Create a work. The caller becomes its owner.
+#[spacetimedb::reducer]
+pub fn create_work(
+    ctx: &ReducerContext,
+    kind: String,
+    title: String,
+    visibility: WorkVisibility,
+    settings_json: String,
+) -> Result<(), String> {
+    // Authorization first, and signing in is the first half of it (M15.3).
+    rules::require_signed_in(caller_signed_in(ctx))?;
+    // The creator is the owner by definition, as in `create_book`.
+    rules::can_create_work(&kind, &title, &settings_json)?;
+
+    ctx.db.works().insert(Work {
+        work_id: 0, // assigned by #[auto_inc]
+        owner: ctx.sender(),
+        kind,
+        title: title.trim().to_string(),
+        visibility,
+        settings_json,
+        created_at: ctx.timestamp,
+        updated_at: ctx.timestamp,
+    });
+    Ok(())
+}
+
+/// Change a work's title, visibility or settings. Owner only. The kind is fixed.
+#[spacetimedb::reducer]
+pub fn update_work(
+    ctx: &ReducerContext,
+    work_id: u64,
+    title: String,
+    visibility: WorkVisibility,
+    settings_json: String,
+) -> Result<(), String> {
+    // Authorization first, and signing in is the first half of it (M15.3).
+    rules::require_signed_in(caller_signed_in(ctx))?;
+    let work = find_work(ctx, work_id)?;
+    rules::can_update_work(work.owner == ctx.sender(), &title, &settings_json)?;
+
+    ctx.db.works().work_id().update(Work {
+        title: title.trim().to_string(),
+        visibility,
+        settings_json,
+        updated_at: ctx.timestamp,
+        ..work
+    });
+    Ok(())
+}
+
+/// Shared lookup, with one message whether the work never existed or was removed.
+fn find_work(ctx: &ReducerContext, work_id: u64) -> Result<Work, String> {
+    ctx.db
+        .works()
+        .work_id()
+        .find(work_id)
+        .ok_or_else(|| "That work no longer exists.".to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -1579,6 +1679,25 @@ fn visible_quiz_options(ctx: &ViewContext) -> Vec<QuizOption> {
                 .quiz_options()
                 .question_id()
                 .filter(question.question_id)
+        })
+        .collect()
+}
+
+/// The works this caller may read (M16.2): every work it owns, and every public
+/// work. Reached through the `owner` and `visibility` indexes, as decision 0001
+/// requires of a view.
+#[spacetimedb::view(accessor = visible_works, public)]
+fn visible_works(ctx: &ViewContext) -> Vec<Work> {
+    let me = ctx.sender();
+    let works = ctx.db.works();
+    let mine = works.owner().filter(me);
+    let others_public = works
+        .visibility()
+        .filter(WorkVisibility::Public)
+        .filter(|work| work.owner != me);
+    mine.chain(others_public)
+        .filter(|work| {
+            rules::can_read_work(work.owner == me, work.visibility == WorkVisibility::Public)
         })
         .collect()
 }

@@ -627,7 +627,7 @@ own private branches.
       integration, read from `docs/contracts/integration/known-integrations.txt` (starting
       with `fate`). Watched failing on a planted name before it is trusted. Tests use neutral
       kind strings such as `demo`
-- [ ] **M16.2** `works` table: kind (a string, never an enum the core switches on), owner,
+- [x] **M16.2** `works` table: kind (a string, never an enum the core switches on), owner,
       title, visibility, `settings_json`. `create_work` / `update_work` reducers, owner only
 - [ ] **M16.3** `work_workers`: the owner authorizes or revokes a worker identity. Only an
       authorized worker may write on the work's behalf. Worker tokens never expire (0005), so
@@ -865,13 +865,17 @@ them.** The three v0.1 entries that used to live here became M9.
   since then (`b33e740`, sign-in) never went live, which is how this was found. The human
   fixed the dashboard settings, and the next push (`b20849b`) was live in about 2 minutes.
   The reader half deploys on push again. The module
-  on Maincloud changes only when someone runs `./scripts/deploy.sh remote`. Harmless while `server/` is still — nothing in it has
-  changed since M13.2 published it — but the first v0.3 commit that adds a table or
-  changes a reducer will put a reader live that expects a schema the hosted database
-  does not have, and the symptom will be a broken page rather than a failed job.
-  Closing it means a CI job holding a SpacetimeDB token as a secret, which is the second
-  credential the M13.4 amendment chose not to take on. Decide before M16.2 lands, not
-  after the site breaks.
+  on Maincloud changes only when someone runs `./scripts/deploy.sh remote`. So far that
+  has been done by hand when it mattered: M15.3 changed reducers and made tables private,
+  and the human published it on 2026-11-20 before the reader that needed it went live.
+  What breaks a page is the reader *using* something the hosted module lacks. The client
+  subscribes table by table (`useTable(tables.x)`), never to every table, so new tables
+  and reducers in the bindings are harmless until a screen reads or calls them. M16.2
+  adds `works` with no client use, so it is safe to push before the module is published.
+  The first commit with a screen that reads works (M20) is not. Closing this for good
+  means a CI job holding a SpacetimeDB token as a secret, which is the second credential
+  the M13.4 amendment chose not to take on. Decide before M20's first screen lands, or
+  keep publishing by hand before each push that needs it.
 
 - **Owner-only state is readable by the operator.** M14.1
   ([0001](./decisions/0001-owner-only-reads.md)) settled owner-only reads with a private

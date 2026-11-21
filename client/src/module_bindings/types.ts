@@ -196,3 +196,24 @@ export const User = __t.object("User", {
 });
 export type User = __Infer<typeof User>;
 
+export const Work = __t.object("Work", {
+  workId: __t.u64(),
+  owner: __t.identity(),
+  kind: __t.string(),
+  title: __t.string(),
+  get visibility() {
+    return WorkVisibility;
+  },
+  settingsJson: __t.string(),
+  createdAt: __t.timestamp(),
+  updatedAt: __t.timestamp(),
+});
+export type Work = __Infer<typeof Work>;
+
+// The tagged union or sum type for the algebraic type `WorkVisibility`.
+export const WorkVisibility = __t.enum("WorkVisibility", {
+  Private: __t.unit(),
+  Public: __t.unit(),
+});
+export type WorkVisibility = __Infer<typeof WorkVisibility>;
+
