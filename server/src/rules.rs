@@ -765,19 +765,106 @@ pub fn validate_kind(kind: &str) -> Result<(), String> {
     }
 }
 
-/// Settings must be a JSON object. Which keys the core reads from it, and what
-/// they must hold, is M16.4's fork policy. Anything else in it is the work's own.
+/// Settings must be a JSON object holding a valid fork policy, if any. The core
+/// reads only its `fork` key. Every other key is the work's own and is kept as
+/// written.
 pub fn validate_settings(settings_json: &str) -> Result<(), String> {
+    fork_policy(settings_json).map(|_| ())
+}
+
+/// The largest cap a fork policy may set, per user or per work, per day.
+pub const FORK_CAP_MAX: u32 = 10_000;
+
+/// Who may fork a work, and how often (M16.4). Read from `settings_json`:
+///
+/// ```json
+/// { "fork": { "mode": "open", "per_user_per_day": 3, "per_day": 100 } }
+/// ```
+///
+/// `mode` is `"open"` or `"off"`. With no `fork` key at all, forking is off: the
+/// safe reading of a work whose owner never said. Each cap is optional, and an
+/// absent one means the owner set none (M19's per-user rate limit still applies).
+/// The caps are enforced by the reducers that fork (M17.4, M19.2), never the client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ForkPolicy {
+    pub open: bool,
+    pub per_user_per_day: Option<u32>,
+    pub per_day: Option<u32>,
+}
+
+impl ForkPolicy {
+    pub const OFF: ForkPolicy = ForkPolicy {
+        open: false,
+        per_user_per_day: None,
+        per_day: None,
+    };
+}
+
+/// Pure: parse and validate a work's settings, returning its fork policy.
+pub fn fork_policy(settings_json: &str) -> Result<ForkPolicy, String> {
+    use serde_json::Value;
+
     if settings_json.len() > SETTINGS_MAX {
         return Err(format!(
             "Settings can be at most {} KiB.",
             SETTINGS_MAX / 1024
         ));
     }
-    match serde_json::from_str::<serde_json::Value>(settings_json) {
-        Ok(serde_json::Value::Object(_)) => Ok(()),
-        _ => Err("Settings must be a JSON object, such as {}.".to_string()),
+    let settings = match serde_json::from_str::<Value>(settings_json) {
+        Ok(Value::Object(settings)) => settings,
+        _ => return Err("Settings must be a JSON object, such as {}.".to_string()),
+    };
+    let Some(fork) = settings.get("fork") else {
+        return Ok(ForkPolicy::OFF);
+    };
+    let Value::Object(fork) = fork else {
+        return Err("The fork policy must be an object, such as {\"mode\": \"off\"}.".to_string());
+    };
+    // A misspelt cap would otherwise be ignored, and the owner would believe a limit
+    // was in force that is not.
+    if let Some(unknown) = fork
+        .keys()
+        .find(|key| !matches!(key.as_str(), "mode" | "per_user_per_day" | "per_day"))
+    {
+        return Err(format!(
+            "The fork policy has no setting called \"{unknown}\". It takes mode, \
+             per_user_per_day and per_day."
+        ));
     }
+    let open = match fork.get("mode").and_then(Value::as_str) {
+        Some("open") => true,
+        Some("off") => false,
+        _ => return Err("The fork policy's mode must be \"open\" or \"off\".".to_string()),
+    };
+    let cap = |name: &str| -> Result<Option<u32>, String> {
+        match fork.get(name) {
+            None => Ok(None),
+            Some(value) => value
+                .as_u64()
+                .filter(|n| (1..=u64::from(FORK_CAP_MAX)).contains(n))
+                .map(|n| Some(n as u32))
+                .ok_or_else(|| {
+                    format!(
+                        "The fork policy's {name} must be a whole number from 1 to {FORK_CAP_MAX}. \
+                         To stop forking, set mode to \"off\"."
+                    )
+                }),
+        }
+    };
+    let per_user_per_day = cap("per_user_per_day")?;
+    let per_day = cap("per_day")?;
+    if let (Some(user), Some(day)) = (per_user_per_day, per_day)
+        && user > day
+    {
+        return Err(format!(
+            "The fork policy lets one user fork {user} times a day, but the whole work only {day}."
+        ));
+    }
+    Ok(ForkPolicy {
+        open,
+        per_user_per_day,
+        per_day,
+    })
 }
 
 /// Pure: inputs of `create_work`. The creator is the owner, so there is no owner
@@ -885,6 +972,105 @@ mod tests {
         assert_eq!(validate_settings(&at_cap), Ok(()));
         let over = format!(r#"{{"x":"{}"}}"#, "a".repeat(SETTINGS_MAX - 7));
         assert!(validate_settings(&over).unwrap_err().contains("KiB"));
+    }
+
+    #[test]
+    fn a_fork_policy_is_read_from_settings() {
+        let off = ForkPolicy::OFF;
+        let open = ForkPolicy {
+            open: true,
+            per_user_per_day: None,
+            per_day: None,
+        };
+        let cases: &[(&str, ForkPolicy, &str)] = &[
+            ("{}", off, "no policy means forking is off"),
+            (
+                r#"{"theme": "dark"}"#,
+                off,
+                "the work's own keys are not the core's",
+            ),
+            (r#"{"fork": {"mode": "off"}}"#, off, "off"),
+            (r#"{"fork": {"mode": "open"}}"#, open, "open with no caps"),
+            (
+                r#"{"fork": {"mode": "open", "per_user_per_day": 3, "per_day": 100}}"#,
+                ForkPolicy {
+                    open: true,
+                    per_user_per_day: Some(3),
+                    per_day: Some(100),
+                },
+                "open with both caps",
+            ),
+            (
+                r#"{"fork": {"mode": "open", "per_day": 1}}"#,
+                ForkPolicy {
+                    open: true,
+                    per_user_per_day: None,
+                    per_day: Some(1),
+                },
+                "one cap",
+            ),
+            (
+                r#"{"fork": {"mode": "off", "per_user_per_day": 2, "per_day": 2}}"#,
+                ForkPolicy {
+                    open: false,
+                    per_user_per_day: Some(2),
+                    per_day: Some(2),
+                },
+                "caps kept while off, for when it reopens",
+            ),
+            (
+                r#"{"fork": {"mode": "open", "per_user_per_day": 10000, "per_day": 10000}}"#,
+                ForkPolicy {
+                    open: true,
+                    per_user_per_day: Some(FORK_CAP_MAX),
+                    per_day: Some(FORK_CAP_MAX),
+                },
+                "the largest caps",
+            ),
+        ];
+        for (settings, want, why) in cases {
+            assert_eq!(fork_policy(settings), Ok(*want), "{why}: {settings}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_fork_policy_is_refused() {
+        // (settings, a word the message must contain)
+        let cases = [
+            (r#"{"fork": true}"#, "must be an object"),
+            (r#"{"fork": "open"}"#, "must be an object"),
+            (r#"{"fork": {}}"#, "mode"),
+            (r#"{"fork": {"mode": "Open"}}"#, "mode"),
+            (r#"{"fork": {"mode": true}}"#, "mode"),
+            (r#"{"fork": {"mode": "open", "per_user": 3}}"#, "per_user"),
+            (r#"{"fork": {"mode": "open", "per_day": 0}}"#, "1 to"),
+            (r#"{"fork": {"mode": "open", "per_day": -1}}"#, "1 to"),
+            (
+                r#"{"fork": {"mode": "open", "per_day": 2.5}}"#,
+                "whole number",
+            ),
+            (
+                r#"{"fork": {"mode": "open", "per_day": "5"}}"#,
+                "whole number",
+            ),
+            (
+                r#"{"fork": {"mode": "open", "per_day": null}}"#,
+                "whole number",
+            ),
+            (r#"{"fork": {"mode": "open", "per_day": 10001}}"#, "1 to"),
+            (
+                r#"{"fork": {"mode": "open", "per_user_per_day": 5, "per_day": 4}}"#,
+                "whole work only 4",
+            ),
+        ];
+        for (settings, word) in cases {
+            let err = fork_policy(settings).unwrap_err();
+            assert!(
+                err.contains(word),
+                "{settings}: {err:?} should mention {word:?}"
+            );
+            assert_eq!(validate_settings(settings), Err(err), "{settings}");
+        }
     }
 
     #[test]

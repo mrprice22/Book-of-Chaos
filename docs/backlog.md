@@ -638,7 +638,7 @@ own private branches.
       `visible_works`. The write rule is `rules::can_write_for_work`, unit-tested down to
       a revoked worker's next call. No worker reducer exists yet to test that live: the
       first is M16.5's `register_schema`, so its live test carries it
-- [ ] **M16.4** Fork policy in `settings_json` (open or off, caps per user and per day),
+- [x] **M16.4** Fork policy in `settings_json` (open or off, caps per user and per day),
       validated in `rules.rs` as pure functions with table-driven tests
 - [ ] **M16.5** `work_schemas`: `register_schema`, by the owner or an authorized worker,
       stores a `schema_id`, its JSON Schema and an optional view manifest. The manifest's

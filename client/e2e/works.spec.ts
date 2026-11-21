@@ -114,12 +114,15 @@ test('update_work is refused for a non-owner', async () => {
   await waitFor(() => (workOf(owner, work.workId)?.title === 'Renamed' ? true : undefined), 'the rename');
 });
 
-test('a malformed kind or settings is refused, and a good one is not', async () => {
+test('a malformed kind, settings or fork policy is refused, and a good one is not', async () => {
   const r = owner.conn.reducers;
   const create = (kind: string, settingsJson: string) =>
     refusalFrom(r.createWork({ kind, title: `Refused ${uniqueSub('w')}`, visibility: PRIVATE, settingsJson }));
   expect(await create('Not A Kind', '{}')).toContain('lowercase');
   expect(await create('demo', '[]')).toContain('JSON object');
+  // The fork policy (M16.4) is checked by the reducer, not left to the client.
+  expect(await create('demo', '{"fork":{"mode":"maybe"}}')).toContain('"open" or "off"');
+  expect(await create('demo', '{"fork":{"mode":"open","per_day":0}}')).toContain('from 1 to');
   expect(await create('demo', '{}'), 'the control').toBe('');
 });
 
