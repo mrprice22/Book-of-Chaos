@@ -629,10 +629,15 @@ own private branches.
       kind strings such as `demo`
 - [x] **M16.2** `works` table: kind (a string, never an enum the core switches on), owner,
       title, visibility, `settings_json`. `create_work` / `update_work` reducers, owner only
-- [ ] **M16.3** `work_workers`: the owner authorizes or revokes a worker identity. Only an
+- [x] **M16.3** `work_workers`: the owner authorizes or revokes a worker identity. Only an
       authorized worker may write on the work's behalf. Worker tokens never expire (0005), so
       every worker reducer checks this table on every call, and a test shows a revoked
       worker's very next call refused
+      Built as the table, `authorize_worker` / `revoke_worker` (owner only, both
+      idempotent), `visible_work_workers`, and workers reading their private works through
+      `visible_works`. The write rule is `rules::can_write_for_work`, unit-tested down to
+      a revoked worker's next call. No worker reducer exists yet to test that live: the
+      first is M16.5's `register_schema`, so its live test carries it
 - [ ] **M16.4** Fork policy in `settings_json` (open or off, caps per user and per day),
       validated in `rules.rs` as pure functions with table-driven tests
 - [ ] **M16.5** `work_schemas`: `register_schema`, by the owner or an authorized worker,
@@ -640,7 +645,10 @@ own private branches.
       shape is written as `docs/contracts/integration/view-manifest.schema.json`, and is
       checked on write by a pure function in `rules.rs` with table-driven tests (an unknown
       block, a field reference that is not a JSON Pointer, an unknown slot, an oversized
-      manifest). The server still never parses a document body
+      manifest). The server still never parses a document body. `register_schema` is the
+      first worker reducer, so it goes through `rules::can_write_for_work`, and its live
+      test is M16.3's: an authorized worker registers, is revoked, and its very next call
+      is refused
 
 **Acceptance:** a work of any kind string is created and configured by its owner, and
 registers a schema with a view. A stranger's `update_work`, an unauthorized worker's write,

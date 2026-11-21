@@ -217,3 +217,11 @@ export const WorkVisibility = __t.enum("WorkVisibility", {
 });
 export type WorkVisibility = __Infer<typeof WorkVisibility>;
 
+export const WorkWorker = __t.object("WorkWorker", {
+  workWorkerId: __t.u64(),
+  workId: __t.u64(),
+  worker: __t.identity(),
+  authorizedAt: __t.timestamp(),
+});
+export type WorkWorker = __Infer<typeof WorkWorker>;
+

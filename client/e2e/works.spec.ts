@@ -2,7 +2,8 @@
  * Works, the generic core, against a live database (M16).
  *
  * `works` is a private table, and `visible_works` is the only way to read it: a
- * caller sees the works it owns and every public one. Only the owner changes a work.
+ * caller sees the works it owns, the works that authorized it as a worker, and every
+ * public one. Only the owner changes a work or decides who its workers are.
  *
  * Each refusal has a positive control: the same call, with the same arguments, made
  * by the owner and accepted. Without one, a refusal could come from a bad id or a
@@ -150,7 +151,70 @@ test('making a work private takes it away from an open subscription', async () =
   await waitFor(() => (workOf(anon, work.workId) === undefined ? true : undefined), 'the work to go');
 });
 
-test('the works table itself cannot be subscribed to, only the view', async () => {
+// ---------------------------------------------------------------------------
+// Workers (M16.3): identities the owner authorizes to write for a work
+// ---------------------------------------------------------------------------
+
+/** A worker connects the way decision 0005 says: a plain SpacetimeDB token, never signed in. */
+const connectWorker = () => subscribed(connectAs());
+
+function authorizationsOf(caller: Caller, workId: bigint) {
+  return [...caller.conn.db.visibleWorkWorkers.iter()].filter((row) => row.workId === workId);
+}
+
+test('an authorized worker reads its private work, and loses it when revoked', async () => {
+  const work = await makeWork(PRIVATE);
+  const worker = await connectWorker();
+  expect(workOf(worker, work.workId), 'before it is authorized').toBeUndefined();
+
+  await owner.conn.reducers.authorizeWorker({ workId: work.workId, worker: worker.identity });
+  await waitFor(() => workOf(worker, work.workId), 'the private work, for its worker');
+  expect(authorizationsOf(worker, work.workId).map((row) => row.worker.toHexString())).toEqual([
+    worker.identity.toHexString(),
+  ]);
+  // The owner sees the authorization too, and authorizing again adds no second row.
+  await owner.conn.reducers.authorizeWorker({ workId: work.workId, worker: worker.identity });
+  await waitFor(() => (authorizationsOf(owner, work.workId).length === 1 ? true : undefined), 'one row');
+
+  await owner.conn.reducers.revokeWorker({ workId: work.workId, worker: worker.identity });
+  await waitFor(() => (workOf(worker, work.workId) === undefined ? true : undefined), 'the work to go');
+  expect(authorizationsOf(worker, work.workId)).toEqual([]);
+  expect(authorizationsOf(owner, work.workId)).toEqual([]);
+});
+
+test('only the owner authorizes or revokes a worker', async () => {
+  const work = await makeWork(PUBLIC);
+  const stranger = await subscribed(connectSignedIn(issuer));
+  const worker = await connectWorker();
+  const args = { workId: work.workId, worker: worker.identity };
+
+  expect(await refusalFrom(stranger.conn.reducers.authorizeWorker(args))).toContain(NOT_WORK_OWNER);
+  // An authorized worker cannot pass its authority on, or revoke anyone.
+  await owner.conn.reducers.authorizeWorker(args);
+  await waitFor(() => (authorizationsOf(worker, work.workId).length === 1 ? true : undefined), 'authorized');
+  const another = { workId: work.workId, worker: stranger.identity };
+  expect(await refusalFrom(worker.conn.reducers.authorizeWorker(another))).toBe('Sign in to make changes.');
+  expect(await refusalFrom(stranger.conn.reducers.revokeWorker(args))).toContain(NOT_WORK_OWNER);
+  expect(authorizationsOf(owner, work.workId), 'nothing changed').toHaveLength(1);
+
+  // The control: the same revoke, from the owner.
+  expect(await refusalFrom(owner.conn.reducers.revokeWorker(args))).toBe('');
+  await waitFor(() => (authorizationsOf(owner, work.workId).length === 0 ? true : undefined), 'revoked');
+});
+
+test('a stranger cannot see who writes for a work', async () => {
+  const work = await makeWork(PUBLIC);
+  const worker = await connectWorker();
+  await owner.conn.reducers.authorizeWorker({ workId: work.workId, worker: worker.identity });
+  await waitFor(() => (authorizationsOf(owner, work.workId).length === 1 ? true : undefined), 'authorized');
+
+  const stranger = await subscribed(connectSignedIn(issuer));
+  // The work is public, so the stranger's subscription is settled once it is there.
+  await waitFor(() => workOf(stranger, work.workId), 'the public work, for the stranger');
+  expect(authorizationsOf(stranger, work.workId)).toEqual([]);
+});
+
+test('the work tables themselves cannot be subscribed to, only the views', async () => {
   const raw = async (sql: string) => {
     const anon = await connectAs();
     opened.push(anon);
@@ -164,5 +228,7 @@ test('the works table itself cannot be subscribed to, only the view', async () =
     });
   };
   expect(await raw('SELECT * FROM visible_works'), 'the control').toBe('applied');
+  expect(await raw('SELECT * FROM visible_work_workers'), 'the control').toBe('applied');
   expect(await raw('SELECT * FROM works')).toBe('refused');
+  expect(await raw('SELECT * FROM work_workers')).toBe('refused');
 });

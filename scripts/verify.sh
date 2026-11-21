@@ -195,8 +195,8 @@ stage "quiz-gate"     "client/e2e/quiz-gate.spec.ts" \
 stage "anonymous"     "client/e2e/anonymous.spec.ts" \
   "cd client && npm run --silent test:e2e -- --project=anonymous"
 
-# The generic core (M16): only the owner changes a work, a private work reaches no one
-# else through `visible_works`, and the `works` table itself cannot be subscribed to.
+# The generic core (M16): only the owner changes a work or its workers, a private work
+# reaches only its owner and workers, and the work tables cannot be subscribed to.
 stage "works"         "client/e2e/works.spec.ts" \
   "cd client && npm run --silent test:e2e -- --project=works"
 

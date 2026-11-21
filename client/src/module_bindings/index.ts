@@ -34,6 +34,7 @@ import {
 } from "spacetimedb";
 
 // Import all reducer arg schemas
+import AuthorizeWorkerReducer from "./authorize_worker_reducer";
 import ClaimUsernameReducer from "./claim_username_reducer";
 import CompleteBlockReducer from "./complete_block_reducer";
 import CreateBlockReducer from "./create_block_reducer";
@@ -43,6 +44,7 @@ import CreateWorkReducer from "./create_work_reducer";
 import DeleteBlockReducer from "./delete_block_reducer";
 import PublishBookReducer from "./publish_book_reducer";
 import ReorderChaptersReducer from "./reorder_chapters_reducer";
+import RevokeWorkerReducer from "./revoke_worker_reducer";
 import SetAnonymousAccessReducer from "./set_anonymous_access_reducer";
 import SetBlockDepsReducer from "./set_block_deps_reducer";
 import SetChapterDepsReducer from "./set_chapter_deps_reducer";
@@ -69,6 +71,7 @@ import VisibleChaptersRow from "./visible_chapters_table";
 import VisibleQuizConfigRow from "./visible_quiz_config_table";
 import VisibleQuizOptionsRow from "./visible_quiz_options_table";
 import VisibleQuizQuestionsRow from "./visible_quiz_questions_table";
+import VisibleWorkWorkersRow from "./visible_work_workers_table";
 import VisibleWorksRow from "./visible_works_table";
 
 /** Type-only namespace exports for generated type groups. */
@@ -197,6 +200,13 @@ const tablesSchema = __schema({
     constraints: [
     ],
   }, VisibleQuizQuestionsRow),
+  visibleWorkWorkers: __table({
+    name: 'visible_work_workers',
+    indexes: [
+    ],
+    constraints: [
+    ],
+  }, VisibleWorkWorkersRow),
   visibleWorks: __table({
     name: 'visible_works',
     indexes: [
@@ -208,6 +218,7 @@ const tablesSchema = __schema({
 
 /** The schema information for all reducers in this module. This is defined the same way as the reducers would have been defined in the server, except the body of the reducer is omitted in code generation. */
 const reducersSchema = __reducers(
+  __reducerSchema("authorize_worker", AuthorizeWorkerReducer),
   __reducerSchema("claim_username", ClaimUsernameReducer),
   __reducerSchema("complete_block", CompleteBlockReducer),
   __reducerSchema("create_block", CreateBlockReducer),
@@ -217,6 +228,7 @@ const reducersSchema = __reducers(
   __reducerSchema("delete_block", DeleteBlockReducer),
   __reducerSchema("publish_book", PublishBookReducer),
   __reducerSchema("reorder_chapters", ReorderChaptersReducer),
+  __reducerSchema("revoke_worker", RevokeWorkerReducer),
   __reducerSchema("set_anonymous_access", SetAnonymousAccessReducer),
   __reducerSchema("set_block_deps", SetBlockDepsReducer),
   __reducerSchema("set_chapter_deps", SetChapterDepsReducer),
@@ -257,6 +269,8 @@ type __SchemaWithTableAccessorAliases = Omit<typeof tablesSchema.schemaType, "ta
     readonly "visible_quiz_options": Omit<typeof tablesSchema.schemaType.tables["visibleQuizOptions"], "accessorName"> & { readonly accessorName: "visible_quiz_options" };
     /** @deprecated Use `visibleQuizQuestions` instead. This alias will be removed in the next major version. */
     readonly "visible_quiz_questions": Omit<typeof tablesSchema.schemaType.tables["visibleQuizQuestions"], "accessorName"> & { readonly accessorName: "visible_quiz_questions" };
+    /** @deprecated Use `visibleWorkWorkers` instead. This alias will be removed in the next major version. */
+    readonly "visible_work_workers": Omit<typeof tablesSchema.schemaType.tables["visibleWorkWorkers"], "accessorName"> & { readonly accessorName: "visible_work_workers" };
     /** @deprecated Use `visibleWorks` instead. This alias will be removed in the next major version. */
     readonly "visible_works": Omit<typeof tablesSchema.schemaType.tables["visibleWorks"], "accessorName"> & { readonly accessorName: "visible_works" };
   };
@@ -288,6 +302,7 @@ const tableAccessorAliases = {
   "visible_quiz_config": "visibleQuizConfig",
   "visible_quiz_options": "visibleQuizOptions",
   "visible_quiz_questions": "visibleQuizQuestions",
+  "visible_work_workers": "visibleWorkWorkers",
   "visible_works": "visibleWorks",
 } as const;
 
@@ -331,6 +346,8 @@ export type DbView = __DbViewBase & {
   readonly "visible_quiz_options": __DbViewBase["visibleQuizOptions"];
   /** @deprecated Use `visibleQuizQuestions` instead. This alias will be removed in the next major version. */
   readonly "visible_quiz_questions": __DbViewBase["visibleQuizQuestions"];
+  /** @deprecated Use `visibleWorkWorkers` instead. This alias will be removed in the next major version. */
+  readonly "visible_work_workers": __DbViewBase["visibleWorkWorkers"];
   /** @deprecated Use `visibleWorks` instead. This alias will be removed in the next major version. */
   readonly "visible_works": __DbViewBase["visibleWorks"];
 };
@@ -359,6 +376,8 @@ export type Tables = __TablesBase & {
   readonly "visible_quiz_options": __TablesBase["visibleQuizOptions"];
   /** @deprecated Use `visibleQuizQuestions` instead. This alias will be removed in the next major version. */
   readonly "visible_quiz_questions": __TablesBase["visibleQuizQuestions"];
+  /** @deprecated Use `visibleWorkWorkers` instead. This alias will be removed in the next major version. */
+  readonly "visible_work_workers": __TablesBase["visibleWorkWorkers"];
   /** @deprecated Use `visibleWorks` instead. This alias will be removed in the next major version. */
   readonly "visible_works": __TablesBase["visibleWorks"];
 };

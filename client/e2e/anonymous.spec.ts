@@ -420,6 +420,8 @@ function writingCalls(ids: { bookId: bigint; chapterId: bigint; blockId: bigint;
     create_work: (r) =>
       r.createWork({ kind: 'demo', title: 'Anonymous work', visibility: { tag: 'Public' }, settingsJson: '{}' }),
     update_work: (r) => r.updateWork({ workId, title: 'Renamed', visibility: { tag: 'Public' }, settingsJson: '{}' }),
+    authorize_worker: (r) => r.authorizeWorker({ workId, worker: author.identity }),
+    revoke_worker: (r) => r.revokeWorker({ workId, worker: author.identity }),
   };
   return calls;
 }

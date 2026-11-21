@@ -385,6 +385,26 @@ pub struct Work {
     pub updated_at: Timestamp,
 }
 
+/// An identity a work's owner has authorized to write on the work's behalf (M16.3):
+/// an integration's worker, holding a saved SpacetimeDB token (decision 0005).
+///
+/// That token never expires and SpacetimeDB cannot revoke it, so this row *is* the
+/// credential. Revoking deletes it, and every worker reducer looks the caller up
+/// here on every call, through `rules::can_write_for_work`. Private, behind
+/// `visible_work_workers`: the owner sees who is authorized, and a worker sees
+/// which works authorized it.
+#[spacetimedb::table(accessor = work_workers)]
+pub struct WorkWorker {
+    #[primary_key]
+    #[auto_inc]
+    pub work_worker_id: u64,
+    #[index(btree)]
+    pub work_id: u64,
+    #[index(btree)]
+    pub worker: Identity,
+    pub authorized_at: Timestamp,
+}
+
 // ---------------------------------------------------------------------------
 // Lifecycle reducers
 // ---------------------------------------------------------------------------
@@ -610,6 +630,65 @@ pub fn update_work(
         ..work
     });
     Ok(())
+}
+
+/// Let `worker` write on this work's behalf. Owner only. Authorizing a worker
+/// twice changes nothing.
+#[spacetimedb::reducer]
+pub fn authorize_worker(
+    ctx: &ReducerContext,
+    work_id: u64,
+    worker: Identity,
+) -> Result<(), String> {
+    // Authorization first, and signing in is the first half of it (M15.3).
+    rules::require_signed_in(caller_signed_in(ctx))?;
+    let work = find_work(ctx, work_id)?;
+    rules::require_work_owner(work.owner == ctx.sender())?;
+
+    if !is_authorized_worker(ctx, work_id, worker) {
+        ctx.db.work_workers().insert(WorkWorker {
+            work_worker_id: 0, // assigned by #[auto_inc]
+            work_id,
+            worker,
+            authorized_at: ctx.timestamp,
+        });
+    }
+    Ok(())
+}
+
+/// Stop `worker` writing on this work's behalf, from its very next call. Owner
+/// only. Revoking a worker that is not authorized changes nothing.
+#[spacetimedb::reducer]
+pub fn revoke_worker(ctx: &ReducerContext, work_id: u64, worker: Identity) -> Result<(), String> {
+    // Authorization first, and signing in is the first half of it (M15.3).
+    rules::require_signed_in(caller_signed_in(ctx))?;
+    let work = find_work(ctx, work_id)?;
+    rules::require_work_owner(work.owner == ctx.sender())?;
+
+    let rows: Vec<WorkWorker> = ctx
+        .db
+        .work_workers()
+        .work_id()
+        .filter(work_id)
+        .filter(|row| row.worker == worker)
+        .collect();
+    for row in rows {
+        ctx.db
+            .work_workers()
+            .work_worker_id()
+            .delete(row.work_worker_id);
+    }
+    Ok(())
+}
+
+/// Is `identity` an authorized worker of this work, as of this transaction? Never
+/// cached: a revocation must hold from the worker's very next call (decision 0005).
+fn is_authorized_worker(ctx: &ReducerContext, work_id: u64, identity: Identity) -> bool {
+    ctx.db
+        .work_workers()
+        .work_id()
+        .filter(work_id)
+        .any(|row| row.worker == identity)
 }
 
 /// Shared lookup, with one message whether the work never existed or was removed.
@@ -1683,21 +1762,49 @@ fn visible_quiz_options(ctx: &ViewContext) -> Vec<QuizOption> {
         .collect()
 }
 
-/// The works this caller may read (M16.2): every work it owns, and every public
-/// work. Reached through the `owner` and `visibility` indexes, as decision 0001
-/// requires of a view.
+/// The works this caller may read: every work it owns (M16.2), every work that
+/// authorized it as a worker (M16.3), and every public work. Reached through
+/// indexes only, as decision 0001 requires of a view.
 #[spacetimedb::view(accessor = visible_works, public)]
 fn visible_works(ctx: &ViewContext) -> Vec<Work> {
     let me = ctx.sender();
     let works = ctx.db.works();
-    let mine = works.owner().filter(me);
-    let others_public = works
-        .visibility()
-        .filter(WorkVisibility::Public)
-        .filter(|work| work.owner != me);
-    mine.chain(others_public)
+    let worker_of: Vec<u64> = ctx
+        .db
+        .work_workers()
+        .worker()
+        .filter(me)
+        .map(|row| row.work_id)
+        .collect();
+    let mut seen = std::collections::BTreeSet::new();
+    works
+        .owner()
+        .filter(me)
+        .chain(works.visibility().filter(WorkVisibility::Public))
+        .chain(worker_of.iter().filter_map(|id| works.work_id().find(*id)))
+        .filter(|work| seen.insert(work.work_id))
         .filter(|work| {
-            rules::can_read_work(work.owner == me, work.visibility == WorkVisibility::Public)
+            rules::can_read_work(
+                work.owner == me,
+                worker_of.contains(&work.work_id),
+                work.visibility == WorkVisibility::Public,
+            )
         })
+        .collect()
+}
+
+/// Worker authorizations this caller may read: those of the works it owns, and its
+/// own as a worker. A stranger cannot learn which identities write for a work.
+#[spacetimedb::view(accessor = visible_work_workers, public)]
+fn visible_work_workers(ctx: &ViewContext) -> Vec<WorkWorker> {
+    let me = ctx.sender();
+    let mut seen = std::collections::BTreeSet::new();
+    ctx.db
+        .works()
+        .owner()
+        .filter(me)
+        .flat_map(|work| ctx.db.work_workers().work_id().filter(work.work_id))
+        .chain(ctx.db.work_workers().worker().filter(me))
+        .filter(|row| seen.insert(row.work_worker_id))
         .collect()
 }

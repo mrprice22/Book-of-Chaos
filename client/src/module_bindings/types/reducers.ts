@@ -6,6 +6,7 @@
 import { type Infer as __Infer } from "spacetimedb";
 
 // Import all reducer arg schemas
+import AuthorizeWorkerReducer from "../authorize_worker_reducer";
 import ClaimUsernameReducer from "../claim_username_reducer";
 import CompleteBlockReducer from "../complete_block_reducer";
 import CreateBlockReducer from "../create_block_reducer";
@@ -15,6 +16,7 @@ import CreateWorkReducer from "../create_work_reducer";
 import DeleteBlockReducer from "../delete_block_reducer";
 import PublishBookReducer from "../publish_book_reducer";
 import ReorderChaptersReducer from "../reorder_chapters_reducer";
+import RevokeWorkerReducer from "../revoke_worker_reducer";
 import SetAnonymousAccessReducer from "../set_anonymous_access_reducer";
 import SetBlockDepsReducer from "../set_block_deps_reducer";
 import SetChapterDepsReducer from "../set_chapter_deps_reducer";
@@ -25,6 +27,7 @@ import UpdateBookReducer from "../update_book_reducer";
 import UpdateChapterReducer from "../update_chapter_reducer";
 import UpdateWorkReducer from "../update_work_reducer";
 
+export type AuthorizeWorkerParams = __Infer<typeof AuthorizeWorkerReducer>;
 export type ClaimUsernameParams = __Infer<typeof ClaimUsernameReducer>;
 export type CompleteBlockParams = __Infer<typeof CompleteBlockReducer>;
 export type CreateBlockParams = __Infer<typeof CreateBlockReducer>;
@@ -34,6 +37,7 @@ export type CreateWorkParams = __Infer<typeof CreateWorkReducer>;
 export type DeleteBlockParams = __Infer<typeof DeleteBlockReducer>;
 export type PublishBookParams = __Infer<typeof PublishBookReducer>;
 export type ReorderChaptersParams = __Infer<typeof ReorderChaptersReducer>;
+export type RevokeWorkerParams = __Infer<typeof RevokeWorkerReducer>;
 export type SetAnonymousAccessParams = __Infer<typeof SetAnonymousAccessReducer>;
 export type SetBlockDepsParams = __Infer<typeof SetBlockDepsReducer>;
 export type SetChapterDepsParams = __Infer<typeof SetChapterDepsReducer>;

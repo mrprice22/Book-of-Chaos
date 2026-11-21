@@ -797,11 +797,37 @@ pub fn can_update_work(is_owner: bool, title: &str, settings_json: &str) -> Resu
     Ok(())
 }
 
-/// Pure: may this caller read this work? Its owner may, and anyone may read a
-/// public one, signed in or not (docs/v0.3-scope.md: anonymous visitors browse
-/// public works). Authorized workers join in M16.3.
-pub fn can_read_work(is_owner: bool, is_public: bool) -> bool {
-    is_owner || is_public
+/// Pure: may this caller read this work? Its owner and its authorized workers may,
+/// and anyone may read a public one, signed in or not (docs/v0.3-scope.md:
+/// anonymous visitors browse public works).
+pub fn can_read_work(is_owner: bool, is_authorized_worker: bool, is_public: bool) -> bool {
+    is_owner || is_authorized_worker || is_public
+}
+
+/// The refusal from a worker reducer, for a signed-in caller who is neither the
+/// work's owner nor one of its workers.
+pub const NOT_WORK_WRITER: &str =
+    "Only the owner of this work, or a worker it authorized, can do that.";
+
+/// Pure: the authorization of every worker reducer (M16.3), which the owner may also
+/// call. A worker's token is not signed in (decision 0005), and does not need to be:
+/// it writes because the work authorized it, checked against `work_workers` on every
+/// call. Anyone else goes through M15.3's rule first, so a caller who is neither
+/// signed in nor a worker gets `NOT_SIGNED_IN`, as from every other writing reducer.
+pub fn can_write_for_work(
+    signed_in: bool,
+    is_owner: bool,
+    is_authorized_worker: bool,
+) -> Result<(), String> {
+    if is_authorized_worker {
+        return Ok(());
+    }
+    require_signed_in(signed_in)?;
+    if is_owner {
+        Ok(())
+    } else {
+        Err(NOT_WORK_WRITER.to_string())
+    }
 }
 
 #[cfg(test)]
@@ -907,11 +933,69 @@ mod tests {
     }
 
     #[test]
-    fn a_work_is_read_by_its_owner_and_by_anyone_once_public() {
-        assert!(can_read_work(true, false));
-        assert!(can_read_work(true, true));
-        assert!(can_read_work(false, true));
-        assert!(!can_read_work(false, false));
+    fn a_work_is_read_by_its_owner_its_workers_and_by_anyone_once_public() {
+        // (is_owner, is_authorized_worker, is_public) -> may read
+        let cases = [
+            ((true, false, false), true),
+            ((false, true, false), true),
+            ((false, false, true), true),
+            ((true, true, true), true),
+            ((false, false, false), false),
+        ];
+        for ((owner, worker, public), want) in cases {
+            assert_eq!(
+                can_read_work(owner, worker, public),
+                want,
+                "{owner} {worker} {public}"
+            );
+        }
+    }
+
+    #[test]
+    fn who_may_write_for_a_work() {
+        // (signed_in, is_owner, is_authorized_worker) -> result
+        let signed_out = Err(NOT_SIGNED_IN.to_string());
+        let stranger = Err(NOT_WORK_WRITER.to_string());
+        let cases = [
+            ((true, true, false), Ok(()), "the signed-in owner"),
+            (
+                (false, false, true),
+                Ok(()),
+                "a worker, whose token is never signed in",
+            ),
+            (
+                (true, false, true),
+                Ok(()),
+                "a worker that is also a signed-in person",
+            ),
+            (
+                (true, false, false),
+                stranger.clone(),
+                "a signed-in stranger",
+            ),
+            (
+                (false, false, false),
+                signed_out.clone(),
+                "an anonymous stranger",
+            ),
+            // The owner's identity with a token that is not signed in: M15.3 holds.
+            ((false, true, false), signed_out, "the owner, not signed in"),
+        ];
+        for ((signed_in, owner, worker), want, who) in cases {
+            assert_eq!(can_write_for_work(signed_in, owner, worker), want, "{who}");
+        }
+    }
+
+    #[test]
+    fn a_revoked_worker_is_refused_on_its_very_next_call() {
+        // Revocation deletes the row, so the next call's lookup finds nothing. There is
+        // no cache and no grace period: the rule sees only what the table says now.
+        assert_eq!(can_write_for_work(false, false, true), Ok(()), "before");
+        assert_eq!(
+            can_write_for_work(false, false, false),
+            Err(NOT_SIGNED_IN.to_string()),
+            "after"
+        );
     }
 
     #[test]
