@@ -9,6 +9,7 @@
 pub mod rules;
 pub mod sanitize;
 pub mod signin;
+pub mod ulid;
 pub mod unlock;
 
 use spacetimedb::{Identity, ReducerContext, SpacetimeType, Table, Timestamp, ViewContext};
@@ -427,6 +428,42 @@ pub struct WorkSchema {
     /// The owner or the worker that registered it, or last replaced its view.
     pub registered_by: Identity,
     pub registered_at: Timestamp,
+}
+
+/// Who wrote a node (M17.1): a person, or an integration's worker answering them.
+#[derive(SpacetimeType, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NodeRole {
+    Human,
+    Worker,
+}
+
+/// One step of a work's timeline (M17.1). The timeline is a tree: every node but
+/// a work's first has a parent, and a fork is a sibling, never an edit.
+///
+/// Append-only. No reducer changes or deletes a node, and the `append-only` verify
+/// stage (`scripts/append-only.sh`) turns red if code here reaches this table for
+/// anything but an insert or a read. The one deletion the scope allows, purging a
+/// hidden branch whole, is M17.5's to add, and to add to that stage.
+///
+/// Private. Nothing reads it yet: who may read a node is its branch's visibility,
+/// and branches are M17.2.
+#[spacetimedb::table(accessor = nodes)]
+pub struct Node {
+    /// A ULID (`ulid::encode`), so a node's id sorts by when it was made.
+    #[primary_key]
+    pub node_id: String,
+    #[index(btree)]
+    pub work_id: u64,
+    /// None only for a work's first node.
+    pub parent: Option<String>,
+    /// The branch this node was appended to (M17.2).
+    #[index(btree)]
+    pub branch_id: u64,
+    pub author: Identity,
+    pub role: NodeRole,
+    /// The integration's own JSON. The core stores it and never parses it.
+    pub payload_json: String,
+    pub created_at: Timestamp,
 }
 
 // ---------------------------------------------------------------------------

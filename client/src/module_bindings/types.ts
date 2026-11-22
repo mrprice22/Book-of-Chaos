@@ -92,6 +92,27 @@ export const LinkRequest = __t.object("LinkRequest", {
 });
 export type LinkRequest = __Infer<typeof LinkRequest>;
 
+export const Node = __t.object("Node", {
+  nodeId: __t.string(),
+  workId: __t.u64(),
+  parent: __t.option(__t.string()),
+  branchId: __t.u64(),
+  author: __t.identity(),
+  get role() {
+    return NodeRole;
+  },
+  payloadJson: __t.string(),
+  createdAt: __t.timestamp(),
+});
+export type Node = __Infer<typeof Node>;
+
+// The tagged union or sum type for the algebraic type `NodeRole`.
+export const NodeRole = __t.enum("NodeRole", {
+  Human: __t.unit(),
+  Worker: __t.unit(),
+});
+export type NodeRole = __Infer<typeof NodeRole>;
+
 export const QuestionVerdict = __t.object("QuestionVerdict", {
   questionId: __t.u64(),
   isCorrect: __t.bool(),

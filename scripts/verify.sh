@@ -139,6 +139,18 @@ if [ "$LIST_ONLY" = 0 ]; then
     FAILED+=("agnostic-guard")
   fi
   RAN=$((RAN + 1))
+
+  # Timeline nodes are append-only (v0.3 Definition of Done, item 2): server code may
+  # reach the `nodes` table only to insert or read. Self-tested first, as above, and
+  # needs only bash and grep, so it cannot SKIP.
+  if append_out="$(bash scripts/append-only.test.sh 2>&1 && bash scripts/append-only.sh 2>&1)"; then
+    printf '%s  PASS%s  %-22s\n' "$GREEN" "$OFF" "append-only"
+  else
+    printf '%s  FAIL%s  %-22s\n' "$RED" "$OFF" "append-only"
+    printf '%s\n' "$append_out" | tail -40 | sed 's/^/         /'
+    FAILED+=("append-only")
+  fi
+  RAN=$((RAN + 1))
 fi
 
 # --- Toolchain --------------------------------------------------------------

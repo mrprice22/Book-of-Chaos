@@ -659,7 +659,7 @@ name and green without it.
 
 ## M17 — The timeline tree
 
-- [ ] **M17.1** `nodes` table: ULID id, work, parent, branch, author identity, role
+- [x] **M17.1** `nodes` table: ULID id, work, parent, branch, author identity, role
       (`human`/`worker`), `payload_json`. There is **no** update or delete reducer. A gate
       check fails if one is added
 - [ ] **M17.2** `branches` table: fork node, owner, head, visibility
