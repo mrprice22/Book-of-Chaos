@@ -895,6 +895,127 @@ pub fn append_node(
     Ok(())
 }
 
+/// Fork the timeline at a node (M17.4): a new human node, a sibling of `node_id`
+/// (its parent is that node's parent), on a new branch owned by the caller and
+/// private to them. Nothing on the branch it came from changes.
+///
+/// The caller must be signed in and able to read the node, and the work's fork
+/// policy (M16.4) must allow it: open, and under both daily caps. The work's owner
+/// is bound by neither. A node the caller cannot read is refused as one that does
+/// not exist.
+#[spacetimedb::reducer]
+pub fn fork(ctx: &ReducerContext, node_id: String, payload_json: String) -> Result<(), String> {
+    // Authorization first. Every fact is gathered without returning early, so a caller
+    // who is not signed in is told so whatever id it named.
+    let me = ctx.sender();
+    let source = ctx.db.nodes().node_id().find(&node_id);
+    let found = source.as_ref().and_then(|node| {
+        let branch = ctx.db.branches().branch_id().find(node.branch_id)?;
+        let work = ctx.db.works().work_id().find(node.work_id)?;
+        Some((branch, work))
+    });
+    let readable = found
+        .as_ref()
+        .is_some_and(|(branch, work)| caller_reads_branch(ctx, work, branch));
+    let is_work_owner = found.as_ref().is_some_and(|(_, work)| work.owner == me);
+    // Settings are validated on write, so this cannot fail; if it ever did, forking
+    // would read as off.
+    let policy = found
+        .as_ref()
+        .and_then(|(_, work)| rules::fork_policy(&work.settings_json).ok())
+        .unwrap_or(rules::ForkPolicy::OFF);
+    let today = found
+        .as_ref()
+        .map(|(_, work)| forks_today(ctx, work.work_id))
+        .unwrap_or(rules::ForksToday {
+            by_caller: 0,
+            on_work: 0,
+        });
+    rules::can_fork(
+        caller_signed_in(ctx),
+        readable,
+        is_work_owner,
+        &policy,
+        today,
+        &payload_json,
+    )?;
+    let (Some(source), Some((_, work))) = (source, found) else {
+        return Err(rules::NODE_GONE.to_string());
+    };
+
+    let new_id = new_node_id(ctx);
+    let branch = ctx.db.branches().insert(Branch {
+        branch_id: 0, // assigned by #[auto_inc]
+        work_id: work.work_id,
+        fork_node: Some(new_id.clone()),
+        owner: me,
+        head: Some(new_id.clone()),
+        visibility: BranchVisibility::Private,
+        hidden: false,
+        created_at: ctx.timestamp,
+    });
+    ctx.db
+        .nodes()
+        .try_insert(Node {
+            node_id: new_id,
+            work_id: work.work_id,
+            parent: source.parent,
+            branch_id: branch.branch_id,
+            author: me,
+            role: NodeRole::Human,
+            payload_json,
+            created_at: ctx.timestamp,
+        })
+        // The error rolls the branch back with it.
+        .map_err(|_| "That fork could not be saved. Try again.".to_string())?;
+    Ok(())
+}
+
+/// The forks made on this work in the fork window, by the caller and by anyone.
+/// A fork is a branch with a fork node; the trunk is not one.
+fn forks_today(ctx: &ReducerContext, work_id: u64) -> rules::ForksToday {
+    let since = ctx.timestamp.to_micros_since_unix_epoch() - rules::FORK_WINDOW_MICROS;
+    let recent =
+        |b: &Branch| b.fork_node.is_some() && b.created_at.to_micros_since_unix_epoch() > since;
+    let on_work = ctx
+        .db
+        .branches()
+        .work_id()
+        .filter(work_id)
+        .filter(|b| recent(b))
+        .count();
+    let by_caller = ctx
+        .db
+        .branches()
+        .owner()
+        .filter(ctx.sender())
+        .filter(|b| b.work_id == work_id && recent(b))
+        .count();
+    rules::ForksToday {
+        by_caller: u32::try_from(by_caller).unwrap_or(u32::MAX),
+        on_work: u32::try_from(on_work).unwrap_or(u32::MAX),
+    }
+}
+
+/// May the caller read this branch of this work? The reducer's copy of what
+/// `visible_branches` decides, from the same two rules.
+fn caller_reads_branch(ctx: &ReducerContext, work: &Work, branch: &Branch) -> bool {
+    let me = ctx.sender();
+    let is_work_owner = work.owner == me;
+    let is_worker = is_authorized_worker(ctx, work.work_id, me);
+    rules::can_read_work(
+        is_work_owner,
+        is_worker,
+        work.visibility == WorkVisibility::Public,
+    ) && rules::can_read_branch(
+        branch.owner == me,
+        is_work_owner,
+        is_worker,
+        branch.visibility == BranchVisibility::Public,
+        branch.hidden,
+    )
+}
+
 /// A ULID for a new node: this transaction's time, and 80 bits from the random
 /// generator SpacetimeDB gives a reducer (`ReducerContext::random`).
 fn new_node_id(ctx: &ReducerContext) -> String {

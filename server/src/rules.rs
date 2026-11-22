@@ -964,6 +964,67 @@ pub fn can_append_node(
     Ok(role)
 }
 
+/// The refusal from `fork` for a node the caller may not read, worded as for one
+/// that does not exist, so a refusal never confirms a private node is there.
+pub const NODE_GONE: &str = "That step no longer exists.";
+
+/// The refusal from `fork` when the work's owner has not opened it to forks.
+pub const FORKS_OFF: &str = "The owner of this work has not opened it to forks.";
+
+/// The window a fork policy's daily caps count over: the last 24 hours, rolling, so
+/// a cap never resets at a midnight the reader did not choose.
+pub const FORK_WINDOW_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
+
+/// Forks already made in the window, counted by the reducer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ForksToday {
+    pub by_caller: u32,
+    pub on_work: u32,
+}
+
+/// Pure: `fork` (M17.4). Authorization first: a signed-in caller who may read the node
+/// (`can_read_work` and `can_read_branch`, which the reducer asks). Then the work's
+/// fork policy (M16.4), which binds everyone but the work's owner: forking must be
+/// open, and neither daily cap reached. Then the new node's payload.
+pub fn can_fork(
+    signed_in: bool,
+    can_read_node: bool,
+    is_work_owner: bool,
+    policy: &ForkPolicy,
+    today: ForksToday,
+    payload_json: &str,
+) -> Result<(), String> {
+    require_signed_in(signed_in)?;
+    if !can_read_node {
+        return Err(NODE_GONE.to_string());
+    }
+    if !is_work_owner {
+        if !policy.open {
+            return Err(FORKS_OFF.to_string());
+        }
+        if policy
+            .per_user_per_day
+            .is_some_and(|cap| today.by_caller >= cap)
+        {
+            return Err(format!(
+                "You have forked this work as often today as its owner allows ({} a day). \
+                 Try again later.",
+                policy.per_user_per_day.unwrap_or_default()
+            ));
+        }
+        if policy.per_day.is_some_and(|cap| today.on_work >= cap) {
+            return Err(
+                "This work has had as many forks today as its owner allows. Try again later."
+                    .to_string(),
+            );
+        }
+    }
+    if payload_json.len() > PAYLOAD_MAX {
+        return Err(format!("A step can be at most {} KiB.", PAYLOAD_MAX / 1024));
+    }
+    Ok(())
+}
+
 /// The refusal from a worker reducer, for a signed-in caller who is neither the
 /// work's owner nor one of its workers.
 pub const NOT_WORK_WRITER: &str =
@@ -1998,6 +2059,138 @@ mod tests {
         assert_eq!(
             can_append_node(true, true, false, Some("B"), Some("B"), &at_cap),
             Ok(AppendAs::Human)
+        );
+    }
+
+    #[test]
+    fn who_may_fork_and_how_often() {
+        let open = ForkPolicy {
+            open: true,
+            per_user_per_day: Some(2),
+            per_day: Some(5),
+        };
+        let uncapped = ForkPolicy {
+            open: true,
+            per_user_per_day: None,
+            per_day: None,
+        };
+        let today = |by_caller, on_work| ForksToday { by_caller, on_work };
+        let ok: Result<(), String> = Ok(());
+        let off = Err(FORKS_OFF.to_string());
+        let gone = Err(NODE_GONE.to_string());
+        let signed_out = Err(NOT_SIGNED_IN.to_string());
+        // (signed_in, can_read_node, is_work_owner, policy, today) -> result
+        let cases = [
+            (
+                (true, true, false, open, today(0, 0)),
+                ok.clone(),
+                "a reader, open, none yet",
+            ),
+            (
+                (true, true, false, open, today(1, 4)),
+                ok.clone(),
+                "one under both caps",
+            ),
+            (
+                (true, true, false, ForkPolicy::OFF, today(0, 0)),
+                off.clone(),
+                "forking off",
+            ),
+            (
+                (true, true, true, ForkPolicy::OFF, today(0, 0)),
+                ok.clone(),
+                "the owner, forking off",
+            ),
+            (
+                (true, true, true, open, today(99, 99)),
+                ok.clone(),
+                "the owner, over both caps",
+            ),
+            (
+                (true, true, false, uncapped, today(9_999, 9_999)),
+                ok.clone(),
+                "no caps set",
+            ),
+            (
+                (true, false, false, open, today(0, 0)),
+                gone.clone(),
+                "a node it cannot read",
+            ),
+            (
+                (true, false, true, open, today(0, 0)),
+                gone,
+                "not even the owner, unread",
+            ),
+            (
+                (false, true, false, open, today(0, 0)),
+                signed_out.clone(),
+                "signed out",
+            ),
+            (
+                (false, true, true, open, today(0, 0)),
+                signed_out,
+                "the owner, signed out",
+            ),
+        ];
+        for ((signed_in, readable, owner, policy, today), want, what) in cases {
+            assert_eq!(
+                can_fork(signed_in, readable, owner, &policy, today, "{}"),
+                want,
+                "{what}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_fork_is_refused_at_either_daily_cap() {
+        let policy = ForkPolicy {
+            open: true,
+            per_user_per_day: Some(2),
+            per_day: Some(5),
+        };
+        let fork = |by_caller, on_work| {
+            can_fork(
+                true,
+                true,
+                false,
+                &policy,
+                ForksToday { by_caller, on_work },
+                "{}",
+            )
+        };
+        assert!(fork(2, 0).unwrap_err().contains("(2 a day)"));
+        assert!(fork(0, 5).unwrap_err().contains("as many forks today"));
+        assert_eq!(fork(1, 4), Ok(()));
+    }
+
+    #[test]
+    fn a_fork_is_checked_in_order_authorization_policy_size() {
+        let big = "x".repeat(PAYLOAD_MAX + 1);
+        let today = ForksToday {
+            by_caller: 0,
+            on_work: 0,
+        };
+        let open = ForkPolicy {
+            open: true,
+            per_user_per_day: None,
+            per_day: None,
+        };
+        assert_eq!(
+            can_fork(false, false, false, &ForkPolicy::OFF, today, &big),
+            Err(NOT_SIGNED_IN.to_string())
+        );
+        assert_eq!(
+            can_fork(true, false, false, &ForkPolicy::OFF, today, &big),
+            Err(NODE_GONE.to_string())
+        );
+        assert_eq!(
+            can_fork(true, true, false, &ForkPolicy::OFF, today, &big),
+            Err(FORKS_OFF.to_string())
+        );
+        assert!(
+            can_fork(true, true, false, &open, today, &big)
+                .unwrap_err()
+                .contains("256 KiB")
         );
     }
 

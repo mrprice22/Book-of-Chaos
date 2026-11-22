@@ -508,3 +508,124 @@ test('a stranger cannot append, and reads a work’s nodes only if it can read t
   }
   expect(nodesOf(owner, privateTrunk.branchId).map((n) => n.nodeId)).toEqual([onPrivate]);
 });
+
+// ---------------------------------------------------------------------------
+// Forks (M17.4): a new human node beside an existing one, on a branch of one's own
+// ---------------------------------------------------------------------------
+
+/** The exact text of `rules::FORKS_OFF` and `rules::NODE_GONE`. */
+const FORKS_OFF = 'The owner of this work has not opened it to forks.';
+const NODE_GONE = 'That step no longer exists.';
+const OPEN = (caps = '') => `{"fork":{"mode":"open"${caps}}}`;
+
+/** Every field of every row, bigints and identities included, as one comparable string. */
+const exactly = (rows: unknown[]) =>
+  JSON.stringify(rows, (_key, value: unknown) => (typeof value === 'bigint' ? value.toString() : value));
+
+function nodesOn(caller: Caller, branchId: bigint) {
+  return nodesOf(caller, branchId).sort((a, b) => (a.nodeId < b.nodeId ? -1 : 1));
+}
+
+/** The fork `caller` owns on this work, once its subscription has it. */
+function forkOf(caller: Caller, workId: bigint) {
+  return waitFor(
+    () =>
+      branchesOf(caller, workId).find(
+        (b) => b.forkNode !== undefined && b.owner.toHexString() === caller.identity.toHexString(),
+      ),
+    'the fork',
+  );
+}
+
+/** A public work, open to forks, whose trunk is a line of three nodes. */
+async function lineOfThree(settingsJson: string) {
+  const work = await makeWork(PUBLIC, settingsJson);
+  const { branchId } = await trunkOf(work);
+  const a = await append(owner, branchId, undefined, '{"n":1}');
+  const b = await append(owner, branchId, a, '{"n":2}');
+  const c = await append(owner, branchId, b, '{"n":3}');
+  await waitFor(() => (nodesOf(owner, branchId).length === 3 ? true : undefined), 'three nodes');
+  return { work, trunkId: branchId, a, b, c };
+}
+
+test('a fork is a private sibling, and the branch it came from is byte-identical afterwards', async () => {
+  const { work, trunkId, a, b, c } = await lineOfThree(OPEN());
+  const nodesBefore = exactly(nodesOn(owner, trunkId));
+  const trunkBefore = exactly(branchesOf(owner, work.workId));
+
+  const viewer = await subscribed(connectSignedIn(issuer));
+  await waitFor(() => nodesOf(viewer, trunkId).find((n) => n.nodeId === c), 'the trunk, for the viewer');
+  await viewer.conn.reducers.fork({ nodeId: b, payloadJson: '{"n":"2, differently"}' });
+
+  const fork = await forkOf(viewer, work.workId);
+  expect(fork.visibility.tag, 'private by default').toBe('Private');
+  expect(fork.hidden).toBe(false);
+  expect(fork.head, 'the fork node is the new branch’s head').toBe(fork.forkNode);
+  const [node, ...more] = nodesOf(viewer, fork.branchId);
+  expect(more).toEqual([]);
+  expect(node?.nodeId).toBe(fork.forkNode);
+  expect(node?.parent, 'a sibling of the node forked: its parent is that node’s parent').toBe(a);
+  expect(node?.role.tag).toBe('Human');
+  expect(node?.author.toHexString()).toBe(viewer.identity.toHexString());
+  expect(node?.payloadJson).toBe('{"n":"2, differently"}');
+
+  // The original is untouched: every field of every node, and the trunk's own row.
+  await waitFor(() => branchesOf(owner, work.workId).find((br) => br.branchId === fork.branchId), 'the fork, for the work owner');
+  expect(exactly(nodesOn(owner, trunkId))).toBe(nodesBefore);
+  expect(exactly(branchesOf(owner, work.workId).filter((br) => br.branchId === trunkId))).toBe(trunkBefore);
+
+  // Private: another reader of the work sees the trunk and not the fork.
+  const other = await subscribed(connectSignedIn(issuer));
+  await waitFor(() => (nodesOf(other, trunkId).length === 3 ? true : undefined), 'the trunk, for another reader');
+  expect(branchesOf(other, work.workId).map((br) => br.branchId)).toEqual([trunkId]);
+  expect(nodesOf(other, fork.branchId)).toEqual([]);
+
+  // The fork is its owner's line: they append to it, and the work's owner cannot.
+  const forkHead = fork.head ?? '';
+  expect(
+    await refusalFrom(owner.conn.reducers.appendNode({ branchId: fork.branchId, parent: forkHead, payloadJson: '{}' })),
+  ).toBe(NOT_BRANCH_WRITER);
+  expect(
+    await refusalFrom(viewer.conn.reducers.appendNode({ branchId: fork.branchId, parent: forkHead, payloadJson: '{}' })),
+  ).toBe('');
+});
+
+test('fork is refused when the work’s policy says so, and the owner is bound by none of it', async () => {
+  const closed = await lineOfThree('{}');
+  const viewer = await subscribed(connectSignedIn(issuer));
+  await waitFor(() => nodesOf(viewer, closed.trunkId).find((n) => n.nodeId === closed.b), 'the closed work');
+  expect(await refusalFrom(viewer.conn.reducers.fork({ nodeId: closed.b, payloadJson: '{}' }))).toBe(FORKS_OFF);
+  // The control, and the owner's exemption: the same call by the owner is accepted.
+  expect(await refusalFrom(owner.conn.reducers.fork({ nodeId: closed.b, payloadJson: '{}' }))).toBe('');
+
+  const capped = await lineOfThree(OPEN(',"per_user_per_day":1,"per_day":2'));
+  const [first, second, third] = [
+    await subscribed(connectSignedIn(issuer)),
+    await subscribed(connectSignedIn(issuer)),
+    await subscribed(connectSignedIn(issuer)),
+  ];
+  const forkB = (who: Caller) => refusalFrom(who.conn.reducers.fork({ nodeId: capped.b, payloadJson: '{}' }));
+  expect(await forkB(first), 'one under both caps').toBe('');
+  expect(await forkB(first), 'the per-user cap').toContain('(1 a day)');
+  expect(await forkB(second), 'the second fork on the work').toBe('');
+  expect(await forkB(third), 'the per-work cap').toContain('as many forks today');
+  expect(await refusalFrom(owner.conn.reducers.fork({ nodeId: capped.b, payloadJson: '{}' })), 'the owner').toBe('');
+});
+
+test('fork is refused to a caller who is not signed in, or cannot read the node', async () => {
+  const work = await makeWork(PRIVATE, OPEN());
+  const { branchId } = await trunkOf(work);
+  const secret = await append(owner, branchId, undefined, '{}');
+
+  const stranger = await subscribed(connectSignedIn(issuer));
+  expect(await refusalFrom(stranger.conn.reducers.fork({ nodeId: secret, payloadJson: '{}' })), 'a private work’s node').toBe(
+    NODE_GONE,
+  );
+  expect(
+    await refusalFrom(stranger.conn.reducers.fork({ nodeId: '01ARYZ6S41TSV4RRFFQ69G5FAV', payloadJson: '{}' })),
+    'a node that never existed reads the same',
+  ).toBe(NODE_GONE);
+  const anon = await subscribed(connectAs());
+  expect(await refusalFrom(anon.conn.reducers.fork({ nodeId: secret, payloadJson: '{}' }))).toBe(NOT_SIGNED_IN);
+  expect(branchesOf(owner, work.workId), 'no branch was made').toHaveLength(1);
+});

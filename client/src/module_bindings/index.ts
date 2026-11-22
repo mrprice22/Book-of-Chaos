@@ -43,6 +43,7 @@ import CreateBookReducer from "./create_book_reducer";
 import CreateChapterReducer from "./create_chapter_reducer";
 import CreateWorkReducer from "./create_work_reducer";
 import DeleteBlockReducer from "./delete_block_reducer";
+import ForkReducer from "./fork_reducer";
 import PublishBookReducer from "./publish_book_reducer";
 import RegisterSchemaReducer from "./register_schema_reducer";
 import ReorderChaptersReducer from "./reorder_chapters_reducer";
@@ -253,6 +254,7 @@ const reducersSchema = __reducers(
   __reducerSchema("create_chapter", CreateChapterReducer),
   __reducerSchema("create_work", CreateWorkReducer),
   __reducerSchema("delete_block", DeleteBlockReducer),
+  __reducerSchema("fork", ForkReducer),
   __reducerSchema("publish_book", PublishBookReducer),
   __reducerSchema("register_schema", RegisterSchemaReducer),
   __reducerSchema("reorder_chapters", ReorderChaptersReducer),

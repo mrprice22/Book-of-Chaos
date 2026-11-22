@@ -678,9 +678,13 @@ name and green without it.
       second end. The signed-in branch owner writes as `Human`, a worker as `Worker`.
       `visible_nodes` reads a node as its branch is read. Live in `works`, and
       `anonymous` now lists `append_node` among the worker reducers
-- [ ] **M17.4** `fork`: a new human node whose parent is an existing node's parent, on a new
+- [x] **M17.4** `fork`: a new human node whose parent is an existing node's parent, on a new
       branch owned by the caller, private by default, refused when the work's fork policy says
       so
+      `rules::can_fork`: signed in, able to read the node (refused as a node that does not
+      exist otherwise), then the policy: open, and under both caps, counted over a rolling
+      24 hours from the work's forked branches. The work's owner is bound by none of it.
+      Live in `works`, down to every field of the original branch's nodes being identical
 - [ ] **M17.5** `share_branch`, `hide_branch`, and `purge_branch` (the work owner only, a
       hidden branch only, the tree's one deletion)
 

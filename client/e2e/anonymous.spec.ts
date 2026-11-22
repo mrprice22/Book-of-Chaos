@@ -427,6 +427,7 @@ function writingCalls(ids: Ids) {
     register_schema: (r) =>
       r.registerSchema({ workId, schemaId: 'demo.v1', jsonSchema: '{}', viewManifest: undefined }),
     append_node: (r) => r.appendNode({ branchId, parent: head, payloadJson: '{}' }),
+    fork: (r) => r.fork({ nodeId: head ?? '01ARYZ6S41TSV4RRFFQ69G5FAV', payloadJson: '{}' }),
   };
   return calls;
 }
@@ -444,7 +445,9 @@ type Trunk = { branchId: bigint; head: string | undefined };
 
 /** The work's trunk as the author last saw it, so an append names the current head. */
 function trunk(): Trunk {
-  const branch = [...author.conn.db.visibleBranches.iter()].find((b) => b.workId === workId);
+  const branch = [...author.conn.db.visibleBranches.iter()].find(
+    (b) => b.workId === workId && b.forkNode === undefined,
+  );
   if (!branch) throw new Error('the work has no trunk');
   return { branchId: branch.branchId, head: branch.head };
 }
