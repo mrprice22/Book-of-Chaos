@@ -662,8 +662,15 @@ name and green without it.
 - [x] **M17.1** `nodes` table: ULID id, work, parent, branch, author identity, role
       (`human`/`worker`), `payload_json`. There is **no** update or delete reducer. A gate
       check fails if one is added
-- [ ] **M17.2** `branches` table: fork node, owner, head, visibility
+- [x] **M17.2** `branches` table: fork node, owner, head, visibility
       (`private`/`shared`/`public`), hidden flag
+      Built with `visible_branches` and `rules::can_read_branch`: never more visible than
+      the work; the branch's owner, the work's owner and its workers always read it;
+      anyone else reads a public branch that is not hidden. `create_work` makes each
+      work's trunk (public, no head yet), since no task made a first branch and M17.3
+      appends at a head. **`shared` has no meaning in the scope yet**, so it is read as
+      `private` (fail closed) until the human says who a shared branch is for; M17.5,
+      which shares branches, needs that answer
 - [ ] **M17.3** `append_node`: only at the branch head, only by the branch owner or an
       authorized worker
 - [ ] **M17.4** `fork`: a new human node whose parent is an existing node's parent, on a new

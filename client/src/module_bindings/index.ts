@@ -67,6 +67,7 @@ import UsersRow from "./users_table";
 import VisibleBlockDepsRow from "./visible_block_deps_table";
 import VisibleBlocksRow from "./visible_blocks_table";
 import VisibleBooksRow from "./visible_books_table";
+import VisibleBranchesRow from "./visible_branches_table";
 import VisibleChapterDepsRow from "./visible_chapter_deps_table";
 import VisibleChaptersRow from "./visible_chapters_table";
 import VisibleQuizConfigRow from "./visible_quiz_config_table";
@@ -167,6 +168,13 @@ const tablesSchema = __schema({
     constraints: [
     ],
   }, VisibleBooksRow),
+  visibleBranches: __table({
+    name: 'visible_branches',
+    indexes: [
+    ],
+    constraints: [
+    ],
+  }, VisibleBranchesRow),
   visibleChapterDeps: __table({
     name: 'visible_chapter_deps',
     indexes: [
@@ -269,6 +277,8 @@ type __SchemaWithTableAccessorAliases = Omit<typeof tablesSchema.schemaType, "ta
     readonly "visible_blocks": Omit<typeof tablesSchema.schemaType.tables["visibleBlocks"], "accessorName"> & { readonly accessorName: "visible_blocks" };
     /** @deprecated Use `visibleBooks` instead. This alias will be removed in the next major version. */
     readonly "visible_books": Omit<typeof tablesSchema.schemaType.tables["visibleBooks"], "accessorName"> & { readonly accessorName: "visible_books" };
+    /** @deprecated Use `visibleBranches` instead. This alias will be removed in the next major version. */
+    readonly "visible_branches": Omit<typeof tablesSchema.schemaType.tables["visibleBranches"], "accessorName"> & { readonly accessorName: "visible_branches" };
     /** @deprecated Use `visibleChapterDeps` instead. This alias will be removed in the next major version. */
     readonly "visible_chapter_deps": Omit<typeof tablesSchema.schemaType.tables["visibleChapterDeps"], "accessorName"> & { readonly accessorName: "visible_chapter_deps" };
     /** @deprecated Use `visibleChapters` instead. This alias will be removed in the next major version. */
@@ -309,6 +319,7 @@ const tableAccessorAliases = {
   "visible_block_deps": "visibleBlockDeps",
   "visible_blocks": "visibleBlocks",
   "visible_books": "visibleBooks",
+  "visible_branches": "visibleBranches",
   "visible_chapter_deps": "visibleChapterDeps",
   "visible_chapters": "visibleChapters",
   "visible_quiz_config": "visibleQuizConfig",
@@ -349,6 +360,8 @@ export type DbView = __DbViewBase & {
   readonly "visible_blocks": __DbViewBase["visibleBlocks"];
   /** @deprecated Use `visibleBooks` instead. This alias will be removed in the next major version. */
   readonly "visible_books": __DbViewBase["visibleBooks"];
+  /** @deprecated Use `visibleBranches` instead. This alias will be removed in the next major version. */
+  readonly "visible_branches": __DbViewBase["visibleBranches"];
   /** @deprecated Use `visibleChapterDeps` instead. This alias will be removed in the next major version. */
   readonly "visible_chapter_deps": __DbViewBase["visibleChapterDeps"];
   /** @deprecated Use `visibleChapters` instead. This alias will be removed in the next major version. */
@@ -381,6 +394,8 @@ export type Tables = __TablesBase & {
   readonly "visible_blocks": __TablesBase["visibleBlocks"];
   /** @deprecated Use `visibleBooks` instead. This alias will be removed in the next major version. */
   readonly "visible_books": __TablesBase["visibleBooks"];
+  /** @deprecated Use `visibleBranches` instead. This alias will be removed in the next major version. */
+  readonly "visible_branches": __TablesBase["visibleBranches"];
   /** @deprecated Use `visibleChapterDeps` instead. This alias will be removed in the next major version. */
   readonly "visible_chapter_deps": __TablesBase["visibleChapterDeps"];
   /** @deprecated Use `visibleChapters` instead. This alias will be removed in the next major version. */

@@ -47,6 +47,28 @@ export const BookStatus = __t.enum("BookStatus", {
 });
 export type BookStatus = __Infer<typeof BookStatus>;
 
+export const Branch = __t.object("Branch", {
+  branchId: __t.u64(),
+  workId: __t.u64(),
+  forkNode: __t.option(__t.string()),
+  owner: __t.identity(),
+  head: __t.option(__t.string()),
+  get visibility() {
+    return BranchVisibility;
+  },
+  hidden: __t.bool(),
+  createdAt: __t.timestamp(),
+});
+export type Branch = __Infer<typeof Branch>;
+
+// The tagged union or sum type for the algebraic type `BranchVisibility`.
+export const BranchVisibility = __t.enum("BranchVisibility", {
+  Private: __t.unit(),
+  Shared: __t.unit(),
+  Public: __t.unit(),
+});
+export type BranchVisibility = __Infer<typeof BranchVisibility>;
+
 export const Chapter = __t.object("Chapter", {
   chapterId: __t.u64(),
   bookId: __t.u64(),

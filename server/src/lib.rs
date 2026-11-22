@@ -466,6 +466,44 @@ pub struct Node {
     pub created_at: Timestamp,
 }
 
+/// Who may read a branch (M17.2), within those who may read its work
+/// (`rules::can_read_branch`). `Shared` is read as `Private` until M17.5 gives it a
+/// reader of its own.
+#[derive(SpacetimeType, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BranchVisibility {
+    Private,
+    Shared,
+    Public,
+}
+
+/// A line through a work's timeline (M17.2). A work's first branch, its trunk, is
+/// made with the work. Every other branch starts with a fork (M17.4).
+///
+/// Private, behind `visible_branches`.
+#[spacetimedb::table(accessor = branches)]
+pub struct Branch {
+    #[primary_key]
+    #[auto_inc]
+    pub branch_id: u64,
+    /// Indexed because `visible_branches` reaches a work's branches through it.
+    #[index(btree)]
+    pub work_id: u64,
+    /// The branch's first node, the human node a fork made (M17.4). None for a trunk.
+    pub fork_node: Option<String>,
+    /// The work's owner for a trunk, the caller of `fork` otherwise.
+    #[index(btree)]
+    pub owner: Identity,
+    /// The latest node on the branch, the only place one may be appended (M17.3).
+    /// None only for a trunk nothing has been appended to yet.
+    pub head: Option<String>,
+    pub visibility: BranchVisibility,
+    /// Set by the work's owner, and the only state in which a branch may be purged
+    /// (M17.5). A hidden branch is read only by its owner, the work's owner and the
+    /// work's workers, whatever its visibility.
+    pub hidden: bool,
+    pub created_at: Timestamp,
+}
+
 // ---------------------------------------------------------------------------
 // Lifecycle reducers
 // ---------------------------------------------------------------------------
@@ -656,7 +694,7 @@ pub fn create_work(
     // The creator is the owner by definition, as in `create_book`.
     rules::can_create_work(&kind, &title, &settings_json)?;
 
-    ctx.db.works().insert(Work {
+    let work = ctx.db.works().insert(Work {
         work_id: 0, // assigned by #[auto_inc]
         owner: ctx.sender(),
         kind,
@@ -665,6 +703,18 @@ pub fn create_work(
         settings_json,
         created_at: ctx.timestamp,
         updated_at: ctx.timestamp,
+    });
+    // The trunk (M17.2): the branch a work's first node is appended to. Public within
+    // the work, so whoever may read the work reads it.
+    ctx.db.branches().insert(Branch {
+        branch_id: 0, // assigned by #[auto_inc]
+        work_id: work.work_id,
+        fork_node: None,
+        owner: work.owner,
+        head: None,
+        visibility: BranchVisibility::Public,
+        hidden: false,
+        created_at: ctx.timestamp,
     });
     Ok(())
 }
@@ -1894,6 +1944,40 @@ fn visible_work_schemas(ctx: &ViewContext) -> Vec<WorkSchema> {
     readable_works(ctx)
         .iter()
         .flat_map(|work| ctx.db.work_schemas().work_id().filter(work.work_id))
+        .collect()
+}
+
+/// The branches of every work this caller may read, as `rules::can_read_branch`
+/// allows (M17.2). Reached through indexes only, as decision 0001 requires.
+#[spacetimedb::view(accessor = visible_branches, public)]
+fn visible_branches(ctx: &ViewContext) -> Vec<Branch> {
+    let me = ctx.sender();
+    let worker_of: Vec<u64> = ctx
+        .db
+        .work_workers()
+        .worker()
+        .filter(me)
+        .map(|row| row.work_id)
+        .collect();
+    readable_works(ctx)
+        .iter()
+        .flat_map(|work| {
+            let is_work_owner = work.owner == me;
+            let is_worker = worker_of.contains(&work.work_id);
+            ctx.db
+                .branches()
+                .work_id()
+                .filter(work.work_id)
+                .filter(move |branch| {
+                    rules::can_read_branch(
+                        branch.owner == me,
+                        is_work_owner,
+                        is_worker,
+                        branch.visibility == BranchVisibility::Public,
+                        branch.hidden,
+                    )
+                })
+        })
         .collect()
 }
 

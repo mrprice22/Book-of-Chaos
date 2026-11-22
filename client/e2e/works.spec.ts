@@ -335,4 +335,52 @@ test('the work tables themselves cannot be subscribed to, only the views', async
   expect(await raw('SELECT * FROM work_workers')).toBe('refused');
   expect(await raw('SELECT * FROM visible_work_schemas'), 'the control').toBe('applied');
   expect(await raw('SELECT * FROM work_schemas')).toBe('refused');
+  expect(await raw('SELECT * FROM visible_branches'), 'the control').toBe('applied');
+  expect(await raw('SELECT * FROM branches')).toBe('refused');
+  expect(await raw('SELECT * FROM nodes'), 'nodes have no view yet, and no other way in').toBe('refused');
+});
+
+// ---------------------------------------------------------------------------
+// Branches (M17.2): a work's timeline, starting with the trunk made with it
+// ---------------------------------------------------------------------------
+
+function branchesOf(caller: Caller, workId: bigint) {
+  return [...caller.conn.db.visibleBranches.iter()].filter((b) => b.workId === workId);
+}
+
+test('a work is made with its trunk, which whoever can read the work reads', async () => {
+  const privateWork = await makeWork(PRIVATE);
+  const publicWork = await makeWork(PUBLIC);
+
+  const trunk = await waitFor(() => branchesOf(owner, privateWork.workId)[0], 'the trunk, for its owner');
+  expect(branchesOf(owner, privateWork.workId), 'exactly one branch').toHaveLength(1);
+  expect(trunk.owner.toHexString()).toBe(owner.identity.toHexString());
+  expect(trunk.forkNode, 'a trunk was not forked').toBeUndefined();
+  expect(trunk.head, 'nothing has been appended yet').toBeUndefined();
+  expect(trunk.visibility.tag).toBe('Public');
+  expect(trunk.hidden).toBe(false);
+
+  const worker = await connectWorker();
+  await owner.conn.reducers.authorizeWorker({ workId: privateWork.workId, worker: worker.identity });
+  await waitFor(() => branchesOf(worker, privateWork.workId)[0], 'the private trunk, for its worker');
+
+  const anon = await subscribed(connectAs());
+  const readers: [string, Caller][] = [
+    ['a signed-in stranger', await subscribed(connectSignedIn(issuer))],
+    ['an anonymous caller', anon],
+  ];
+  for (const [who, reader] of readers) {
+    // Wait on the public trunk first, so "not there" is a settled answer.
+    await waitFor(() => branchesOf(reader, publicWork.workId)[0], `the public trunk, for ${who}`);
+    expect(branchesOf(reader, privateWork.workId), who).toEqual([]);
+  }
+
+  // A branch is never more visible than its work.
+  await owner.conn.reducers.updateWork({
+    workId: publicWork.workId,
+    title: publicWork.title,
+    visibility: PRIVATE,
+    settingsJson: publicWork.settingsJson,
+  });
+  await waitFor(() => (branchesOf(anon, publicWork.workId).length === 0 ? true : undefined), 'the trunk to go');
 });

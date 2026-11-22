@@ -891,6 +891,27 @@ pub fn can_read_work(is_owner: bool, is_authorized_worker: bool, is_public: bool
     is_owner || is_authorized_worker || is_public
 }
 
+/// Pure: may a caller who can read a work read one of its branches (M17.2)? The
+/// view asks `can_read_work` first, so a branch is never more visible than its work.
+///
+/// The branch's owner, the work's owner and the work's workers always may. A worker
+/// writes the branch's responses, and is the work owner's agent, so a branch hidden
+/// from the work owner would not be hidden from anyone who matters; the work owner is
+/// also the one who hides and purges branches (M17.5). Anyone else may read a public
+/// branch that is not hidden.
+///
+/// `shared` is not `public` here: until M17.5 gives it a reader of its own, a shared
+/// branch is read as a private one, so the meaning chosen later can only widen it.
+pub fn can_read_branch(
+    is_branch_owner: bool,
+    is_work_owner: bool,
+    is_work_worker: bool,
+    is_public: bool,
+    is_hidden: bool,
+) -> bool {
+    is_branch_owner || is_work_owner || is_work_worker || (is_public && !is_hidden)
+}
+
 /// The refusal from a worker reducer, for a signed-in caller who is neither the
 /// work's owner nor one of its workers.
 pub const NOT_WORK_WRITER: &str =
@@ -1781,6 +1802,58 @@ mod tests {
                 can_read_work(owner, worker, public),
                 want,
                 "{owner} {worker} {public}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_branch_is_read_by_its_owner_the_works_owner_and_workers_and_by_anyone_once_public() {
+        // (branch owner, work owner, work worker, public, hidden) -> may read
+        let cases = [
+            (
+                (true, false, false, false, false),
+                true,
+                "its owner, private",
+            ),
+            ((true, false, false, false, true), true, "its owner, hidden"),
+            (
+                (false, true, false, false, false),
+                true,
+                "the work owner, private",
+            ),
+            (
+                (false, true, false, true, true),
+                true,
+                "the work owner, hidden",
+            ),
+            (
+                (false, false, true, false, false),
+                true,
+                "a worker, private",
+            ),
+            ((false, false, true, false, true), true, "a worker, hidden"),
+            ((false, false, false, true, false), true, "anyone, public"),
+            (
+                (false, false, false, true, true),
+                false,
+                "anyone, public but hidden",
+            ),
+            (
+                (false, false, false, false, false),
+                false,
+                "anyone, private or shared",
+            ),
+            (
+                (false, false, false, false, true),
+                false,
+                "anyone, private and hidden",
+            ),
+        ];
+        for ((branch_owner, work_owner, worker, public, hidden), want, who) in cases {
+            assert_eq!(
+                can_read_branch(branch_owner, work_owner, worker, public, hidden),
+                want,
+                "{who}"
             );
         }
     }
