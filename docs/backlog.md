@@ -685,7 +685,7 @@ name and green without it.
       exist otherwise), then the policy: open, and under both caps, counted over a rolling
       24 hours from the work's forked branches. The work's owner is bound by none of it.
       Live in `works`, down to every field of the original branch's nodes being identical
-- [ ] **M17.5** `share_branch`, `hide_branch`, and `purge_branch` (the work owner only, a
+- [~] **M17.5** `share_branch`, `hide_branch`, and `purge_branch` (the work owner only, a
       hidden branch only, the tree's one deletion)
 
 **Acceptance:** an append anywhere but the head is refused, an existing node cannot be changed
