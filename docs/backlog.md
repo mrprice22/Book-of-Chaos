@@ -671,8 +671,13 @@ name and green without it.
       appends at a head. **`shared` has no meaning in the scope yet**, so it is read as
       `private` (fail closed) until the human says who a shared branch is for; M17.5,
       which shares branches, needs that answer
-- [ ] **M17.3** `append_node`: only at the branch head, only by the branch owner or an
+- [x] **M17.3** `append_node`: only at the branch head, only by the branch owner or an
       authorized worker
+      The caller names the `parent` it is appending to, and anything but the head
+      exactly is refused (`rules::can_append_node`), so a stale client cannot grow a
+      second end. The signed-in branch owner writes as `Human`, a worker as `Worker`.
+      `visible_nodes` reads a node as its branch is read. Live in `works`, and
+      `anonymous` now lists `append_node` among the worker reducers
 - [ ] **M17.4** `fork`: a new human node whose parent is an existing node's parent, on a new
       branch owned by the caller, private by default, refused when the work's fork policy says
       so

@@ -912,6 +912,58 @@ pub fn can_read_branch(
     is_branch_owner || is_work_owner || is_work_worker || (is_public && !is_hidden)
 }
 
+/// The refusal from `append_node` for a signed-in caller who neither owns the branch
+/// nor writes for its work.
+pub const NOT_BRANCH_WRITER: &str =
+    "Only the owner of this branch, or a worker its work authorized, can add to it.";
+
+/// The refusal from `append_node` when the caller is not appending at the head: the
+/// branch moved on since the caller last saw it, or it named a node further back.
+pub const NOT_AT_HEAD: &str =
+    "This branch has moved on since you last saw it. Add to its latest step instead.";
+
+/// Decision 0003's general cap on a free-text argument, for a node's payload.
+pub const PAYLOAD_MAX: usize = 256 * 1024;
+
+/// Who a node is written as (M17.3), for the reducer to map onto `NodeRole`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppendAs {
+    Human,
+    Worker,
+}
+
+/// Pure: `append_node` (M17.3). Authorization first: the branch's owner, signed in,
+/// or a worker the branch's work authorized. Then the payload's size, and last the
+/// head: `parent` must be the branch's head exactly, so a node is only ever added at
+/// the end of a line. A fork (M17.4) is how a line gets a second end.
+///
+/// The signed-in branch owner writes as a human, everyone else allowed as a worker.
+/// The payload is not parsed: the core never reads it.
+pub fn can_append_node(
+    signed_in: bool,
+    is_branch_owner: bool,
+    is_authorized_worker: bool,
+    head: Option<&str>,
+    parent: Option<&str>,
+    payload_json: &str,
+) -> Result<AppendAs, String> {
+    let role = if signed_in && is_branch_owner {
+        AppendAs::Human
+    } else if is_authorized_worker {
+        AppendAs::Worker
+    } else {
+        require_signed_in(signed_in)?;
+        return Err(NOT_BRANCH_WRITER.to_string());
+    };
+    if payload_json.len() > PAYLOAD_MAX {
+        return Err(format!("A step can be at most {} KiB.", PAYLOAD_MAX / 1024));
+    }
+    if parent != head {
+        return Err(NOT_AT_HEAD.to_string());
+    }
+    Ok(role)
+}
+
 /// The refusal from a worker reducer, for a signed-in caller who is neither the
 /// work's owner nor one of its workers.
 pub const NOT_WORK_WRITER: &str =
@@ -1856,6 +1908,97 @@ mod tests {
                 "{who}"
             );
         }
+    }
+
+    #[test]
+    fn who_may_append_to_a_branch_and_as_what() {
+        // (signed_in, branch owner, worker) -> result
+        let human = Ok(AppendAs::Human);
+        let worker = Ok(AppendAs::Worker);
+        let signed_out = Err(NOT_SIGNED_IN.to_string());
+        let stranger = Err(NOT_BRANCH_WRITER.to_string());
+        let cases = [
+            (
+                (true, true, false),
+                human.clone(),
+                "the signed-in branch owner",
+            ),
+            (
+                (false, false, true),
+                worker.clone(),
+                "a worker, never signed in",
+            ),
+            (
+                (true, true, true),
+                human,
+                "an owner who also authorized itself",
+            ),
+            (
+                (true, false, false),
+                stranger,
+                "a signed-in stranger, the work owner included",
+            ),
+            (
+                (false, true, false),
+                signed_out.clone(),
+                "the branch owner, signed out",
+            ),
+            ((false, false, false), signed_out, "anyone else, signed out"),
+            (
+                (true, false, true),
+                worker,
+                "a worker that happens to be signed in",
+            ),
+        ];
+        for ((signed_in, owner, is_worker), want, who) in cases {
+            assert_eq!(
+                can_append_node(signed_in, owner, is_worker, Some("H"), Some("H"), "{}"),
+                want,
+                "{who}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_node_is_appended_only_at_the_head() {
+        // (head, parent) -> accepted
+        let cases = [
+            ((None, None), true, "the first node of an empty trunk"),
+            ((Some("B"), Some("B")), true, "at the head"),
+            ((Some("B"), Some("A")), false, "behind the head"),
+            ((Some("B"), None), false, "a second root"),
+            ((None, Some("A")), false, "a parent on an empty branch"),
+            ((Some("B"), Some("b")), false, "ids compare exactly"),
+        ];
+        for ((head, parent), want, what) in cases {
+            let got = can_append_node(true, true, false, head, parent, "{}");
+            if want {
+                assert_eq!(got, Ok(AppendAs::Human), "{what}");
+            } else {
+                assert_eq!(got, Err(NOT_AT_HEAD.to_string()), "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_append_is_checked_in_order_authorization_size_head() {
+        let big = "x".repeat(PAYLOAD_MAX + 1);
+        let at_cap = "x".repeat(PAYLOAD_MAX);
+        // A stranger learns nothing about the head or the size.
+        assert_eq!(
+            can_append_node(true, false, false, Some("B"), Some("A"), &big),
+            Err(NOT_BRANCH_WRITER.to_string())
+        );
+        // Size before head.
+        assert!(
+            can_append_node(true, true, false, Some("B"), Some("A"), &big)
+                .unwrap_err()
+                .contains("256 KiB")
+        );
+        assert_eq!(
+            can_append_node(true, true, false, Some("B"), Some("B"), &at_cap),
+            Ok(AppendAs::Human)
+        );
     }
 
     #[test]

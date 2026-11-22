@@ -375,8 +375,10 @@ const NOT_SIGNED_IN = 'Sign in to make changes.';
  * refusal (ownership, validation), so only that check can produce `NOT_SIGNED_IN`.
  * A reducer added to the module and missing here is caught by the count below.
  */
-function writingCalls(ids: { bookId: bigint; chapterId: bigint; blockId: bigint; workId: bigint }) {
-  const { bookId, chapterId, blockId, workId } = ids;
+type Ids = { bookId: bigint; chapterId: bigint; blockId: bigint; workId: bigint } & Trunk;
+
+function writingCalls(ids: Ids) {
+  const { bookId, chapterId, blockId, workId, branchId, head } = ids;
   const calls: Record<string, (r: DbConnection['reducers']) => Promise<void>> = {
     claim_username: (r) => r.claimUsername({ username: `a${uniqueSub('u').replace(/-/g, '')}` }),
     create_book: (r) => r.createBook({ title: 'Anonymous book', description: '' }),
@@ -424,6 +426,7 @@ function writingCalls(ids: { bookId: bigint; chapterId: bigint; blockId: bigint;
     revoke_worker: (r) => r.revokeWorker({ workId, worker: author.identity }),
     register_schema: (r) =>
       r.registerSchema({ workId, schemaId: 'demo.v1', jsonSchema: '{}', viewManifest: undefined }),
+    append_node: (r) => r.appendNode({ branchId, parent: head, payloadJson: '{}' }),
   };
   return calls;
 }
@@ -437,13 +440,22 @@ async function refusalFrom(call: Promise<void>): Promise<string> {
   }
 }
 
+type Trunk = { branchId: bigint; head: string | undefined };
+
+/** The work's trunk as the author last saw it, so an append names the current head. */
+function trunk(): Trunk {
+  const branch = [...author.conn.db.visibleBranches.iter()].find((b) => b.workId === workId);
+  if (!branch) throw new Error('the work has no trunk');
+  return { branchId: branch.branchId, head: branch.head };
+}
+
 /** Ids in the open book, read from the author's subscription. */
-function openBookIds() {
+function openBookIds(): Ids {
   const db = author.conn.db;
   const chapter = [...db.visibleChapters.iter()].find((c) => c.bookId === books.open);
   const block = chapter && [...db.visibleBlocks.iter()].find((b) => b.chapterId === chapter.chapterId);
   if (!chapter || !block) throw new Error('the open book has no chapter or block');
-  return { bookId: books.open, chapterId: chapter.chapterId, blockId: block.blockId, workId };
+  return { bookId: books.open, chapterId: chapter.chapterId, blockId: block.blockId, workId, ...trunk() };
 }
 
 test('the list of writing reducers is every reducer the module has', async () => {
@@ -487,7 +499,7 @@ for (const [shape, connect] of notSignedIn) {
 }
 
 /** The reducers a work's authorized worker may call (M16.3). Every other one refuses it. */
-const WORKER_REDUCERS = ['register_schema'];
+const WORKER_REDUCERS = ['register_schema', 'append_node'];
 
 test('an authorized worker calls only the worker reducers of the work that authorized it', async () => {
   // A worker's token is not signed in (decision 0005), so being authorized is the only
@@ -526,7 +538,7 @@ test('the same calls by the signed-in owner get past the sign-in check', async (
   const block = chapter && [...db.visibleBlocks.iter()].find((b) => b.chapterId === chapter.chapterId);
   if (!chapter || !block) throw new Error('the control book has no chapter or block');
   for (const [name, call] of Object.entries(
-    writingCalls({ bookId, chapterId: chapter.chapterId, blockId: block.blockId, workId }),
+    writingCalls({ bookId, chapterId: chapter.chapterId, blockId: block.blockId, workId, ...trunk() }),
   )) {
     expect(await refusalFrom(call(author.conn.reducers)), name).not.toBe(NOT_SIGNED_IN);
   }

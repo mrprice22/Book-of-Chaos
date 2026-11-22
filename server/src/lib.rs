@@ -848,6 +848,68 @@ pub fn register_schema(
     Ok(())
 }
 
+/// Add a node at the end of a branch (M17.3): by the branch's owner, as a human, or
+/// by a worker its work authorized. `parent` must be the branch's head, None only for
+/// a trunk nothing has been appended to, so a stale or backdated append is refused
+/// rather than quietly growing a second end. The new node becomes the head.
+#[spacetimedb::reducer]
+pub fn append_node(
+    ctx: &ReducerContext,
+    branch_id: u64,
+    parent: Option<String>,
+    payload_json: String,
+) -> Result<(), String> {
+    // Authorization first: the branch's owner, signed in, or one of the work's workers.
+    let branch = find_branch(ctx, branch_id)?;
+    let role = rules::can_append_node(
+        caller_signed_in(ctx),
+        branch.owner == ctx.sender(),
+        is_authorized_worker(ctx, branch.work_id, ctx.sender()),
+        branch.head.as_deref(),
+        parent.as_deref(),
+        &payload_json,
+    )?;
+
+    let node = ctx
+        .db
+        .nodes()
+        .try_insert(Node {
+            node_id: new_node_id(ctx),
+            work_id: branch.work_id,
+            parent,
+            branch_id,
+            author: ctx.sender(),
+            role: match role {
+                rules::AppendAs::Human => NodeRole::Human,
+                rules::AppendAs::Worker => NodeRole::Worker,
+            },
+            payload_json,
+            created_at: ctx.timestamp,
+        })
+        // Two ids colliding needs the same millisecond and the same 80 random bits.
+        .map_err(|_| "That step could not be saved. Try again.".to_string())?;
+    ctx.db.branches().branch_id().update(Branch {
+        head: Some(node.node_id),
+        ..branch
+    });
+    Ok(())
+}
+
+/// A ULID for a new node: this transaction's time, and 80 bits from the random
+/// generator SpacetimeDB gives a reducer (`ReducerContext::random`).
+fn new_node_id(ctx: &ReducerContext) -> String {
+    let unix_ms = ctx.timestamp.to_micros_since_unix_epoch().max(0) / 1000;
+    ulid::encode(unix_ms as u64, ctx.random::<u128>())
+}
+
+fn find_branch(ctx: &ReducerContext, branch_id: u64) -> Result<Branch, String> {
+    ctx.db
+        .branches()
+        .branch_id()
+        .find(branch_id)
+        .ok_or_else(|| "That branch no longer exists.".to_string())
+}
+
 /// Is `identity` an authorized worker of this work, as of this transaction? Never
 /// cached: a revocation must hold from the worker's very next call (decision 0005).
 fn is_authorized_worker(ctx: &ReducerContext, work_id: u64, identity: Identity) -> bool {
@@ -1951,6 +2013,21 @@ fn visible_work_schemas(ctx: &ViewContext) -> Vec<WorkSchema> {
 /// allows (M17.2). Reached through indexes only, as decision 0001 requires.
 #[spacetimedb::view(accessor = visible_branches, public)]
 fn visible_branches(ctx: &ViewContext) -> Vec<Branch> {
+    readable_branches(ctx)
+}
+
+/// The nodes of every branch this caller may read (M17.3). A node is read as its
+/// branch is: a private fork's nodes reach only those who may read the fork, while
+/// the nodes it grew from are read as their own branch allows.
+#[spacetimedb::view(accessor = visible_nodes, public)]
+fn visible_nodes(ctx: &ViewContext) -> Vec<Node> {
+    readable_branches(ctx)
+        .iter()
+        .flat_map(|branch| ctx.db.nodes().branch_id().filter(branch.branch_id))
+        .collect()
+}
+
+fn readable_branches(ctx: &ViewContext) -> Vec<Branch> {
     let me = ctx.sender();
     let worker_of: Vec<u64> = ctx
         .db

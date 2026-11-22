@@ -337,7 +337,8 @@ test('the work tables themselves cannot be subscribed to, only the views', async
   expect(await raw('SELECT * FROM work_schemas')).toBe('refused');
   expect(await raw('SELECT * FROM visible_branches'), 'the control').toBe('applied');
   expect(await raw('SELECT * FROM branches')).toBe('refused');
-  expect(await raw('SELECT * FROM nodes'), 'nodes have no view yet, and no other way in').toBe('refused');
+  expect(await raw('SELECT * FROM visible_nodes'), 'the control').toBe('applied');
+  expect(await raw('SELECT * FROM nodes')).toBe('refused');
 });
 
 // ---------------------------------------------------------------------------
@@ -383,4 +384,127 @@ test('a work is made with its trunk, which whoever can read the work reads', asy
     settingsJson: publicWork.settingsJson,
   });
   await waitFor(() => (branchesOf(anon, publicWork.workId).length === 0 ? true : undefined), 'the trunk to go');
+});
+
+// ---------------------------------------------------------------------------
+// Nodes (M17.3): appended at a branch's head, and only there
+// ---------------------------------------------------------------------------
+
+/** The exact text of `rules::NOT_AT_HEAD` and `rules::NOT_BRANCH_WRITER`. */
+const NOT_AT_HEAD = 'This branch has moved on since you last saw it. Add to its latest step instead.';
+const NOT_BRANCH_WRITER = 'Only the owner of this branch, or a worker its work authorized, can add to it.';
+
+function nodesOf(caller: Caller, branchId: bigint) {
+  return [...caller.conn.db.visibleNodes.iter()].filter((n) => n.branchId === branchId);
+}
+
+async function trunkOf(work: Work) {
+  return waitFor(() => branchesOf(owner, work.workId)[0], 'the trunk');
+}
+
+/** Append as `caller`, then wait for the owner to see the branch's head move. */
+async function append(caller: Caller, branchId: bigint, parent: string | undefined, payloadJson: string) {
+  await caller.conn.reducers.appendNode({ branchId, parent, payloadJson });
+  return waitFor(() => {
+    const head = [...owner.conn.db.visibleBranches.iter()].find((b) => b.branchId === branchId)?.head;
+    return head !== undefined && head !== parent ? head : undefined;
+  }, 'the head to move');
+}
+
+test('nodes are appended at the head, as a line, and each becomes the head', async () => {
+  const work = await makeWork(PRIVATE);
+  const trunk = await trunkOf(work);
+
+  const first = await append(owner, trunk.branchId, undefined, '{"say":"hello"}');
+  const second = await append(owner, trunk.branchId, first, '{"say":"again"}');
+  expect(first).toMatch(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
+  expect(second > first, 'a later node sorts later').toBe(true);
+
+  const nodes = await waitFor(() => {
+    const n = nodesOf(owner, trunk.branchId);
+    return n.length === 2 ? n : undefined;
+  }, 'both nodes');
+  const byId = new Map(nodes.map((n) => [n.nodeId, n]));
+  const root = byId.get(first);
+  const next = byId.get(second);
+  expect(root?.parent, 'the first node of a trunk has no parent').toBeUndefined();
+  expect(next?.parent).toBe(first);
+  for (const n of [root, next]) {
+    expect(n?.workId).toBe(work.workId);
+    expect(n?.role.tag).toBe('Human');
+    expect(n?.author.toHexString()).toBe(owner.identity.toHexString());
+  }
+  expect(next?.payloadJson, 'the payload is kept as written').toBe('{"say":"again"}');
+});
+
+test('an append anywhere but the head is refused, and changes nothing', async () => {
+  const work = await makeWork(PRIVATE);
+  const { branchId } = await trunkOf(work);
+  const first = await append(owner, branchId, undefined, '{}');
+  const second = await append(owner, branchId, first, '{}');
+
+  const attempt = (parent: string | undefined) =>
+    refusalFrom(owner.conn.reducers.appendNode({ branchId, parent, payloadJson: '{}' }));
+  expect(await attempt(first), 'behind the head').toBe(NOT_AT_HEAD);
+  expect(await attempt(undefined), 'a second root').toBe(NOT_AT_HEAD);
+  expect(await attempt('01ARYZ6S41TSV4RRFFQ69G5FAV'), 'a node that does not exist').toBe(NOT_AT_HEAD);
+  expect(nodesOf(owner, branchId)).toHaveLength(2);
+
+  // The control: the same call, at the head, is accepted.
+  expect(await attempt(second)).toBe('');
+  await waitFor(() => (nodesOf(owner, branchId).length === 3 ? true : undefined), 'the third node');
+});
+
+test('a worker appends as a worker, and is refused from its very next call once revoked', async () => {
+  const work = await makeWork(PRIVATE);
+  const { branchId } = await trunkOf(work);
+  const first = await append(owner, branchId, undefined, '{"turn":"human"}');
+  const worker = await connectWorker();
+
+  expect(
+    await refusalFrom(worker.conn.reducers.appendNode({ branchId, parent: first, payloadJson: '{}' })),
+    'before it is authorized',
+  ).toBe(NOT_SIGNED_IN);
+
+  await owner.conn.reducers.authorizeWorker({ workId: work.workId, worker: worker.identity });
+  const answer = await append(worker, branchId, first, '{"turn":"worker"}');
+  const node = await waitFor(() => nodesOf(owner, branchId).find((n) => n.nodeId === answer), 'its node');
+  expect(node.role.tag).toBe('Worker');
+  expect(node.author.toHexString()).toBe(worker.identity.toHexString());
+  await waitFor(() => nodesOf(worker, branchId).find((n) => n.nodeId === answer), 'its node, for the worker');
+
+  await owner.conn.reducers.revokeWorker({ workId: work.workId, worker: worker.identity });
+  expect(
+    await refusalFrom(worker.conn.reducers.appendNode({ branchId, parent: answer, payloadJson: '{}' })),
+  ).toBe(NOT_SIGNED_IN);
+});
+
+test('a stranger cannot append, and reads a work’s nodes only if it can read the work', async () => {
+  const privateWork = await makeWork(PRIVATE);
+  const publicWork = await makeWork(PUBLIC);
+  const privateTrunk = await trunkOf(privateWork);
+  const publicTrunk = await trunkOf(publicWork);
+  const onPrivate = await append(owner, privateTrunk.branchId, undefined, '{}');
+  const onPublic = await append(owner, publicTrunk.branchId, undefined, '{}');
+
+  const stranger = await subscribed(connectSignedIn(issuer));
+  expect(
+    await refusalFrom(
+      stranger.conn.reducers.appendNode({ branchId: publicTrunk.branchId, parent: onPublic, payloadJson: '{}' }),
+    ),
+  ).toBe(NOT_BRANCH_WRITER);
+  expect(
+    await refusalFrom(stranger.conn.reducers.appendNode({ branchId: 999_999_999n, parent: undefined, payloadJson: '{}' })),
+  ).toBe('That branch no longer exists.');
+
+  const anon = await subscribed(connectAs());
+  for (const [who, reader] of [
+    ['a signed-in stranger', stranger],
+    ['an anonymous caller', anon],
+  ] as const) {
+    // Wait on the public node first, so "not there" is a settled answer.
+    await waitFor(() => nodesOf(reader, publicTrunk.branchId).find((n) => n.nodeId === onPublic), who);
+    expect(nodesOf(reader, privateTrunk.branchId), who).toEqual([]);
+  }
+  expect(nodesOf(owner, privateTrunk.branchId).map((n) => n.nodeId)).toEqual([onPrivate]);
 });

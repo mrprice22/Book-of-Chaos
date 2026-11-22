@@ -34,6 +34,7 @@ import {
 } from "spacetimedb";
 
 // Import all reducer arg schemas
+import AppendNodeReducer from "./append_node_reducer";
 import AuthorizeWorkerReducer from "./authorize_worker_reducer";
 import ClaimUsernameReducer from "./claim_username_reducer";
 import CompleteBlockReducer from "./complete_block_reducer";
@@ -70,6 +71,7 @@ import VisibleBooksRow from "./visible_books_table";
 import VisibleBranchesRow from "./visible_branches_table";
 import VisibleChapterDepsRow from "./visible_chapter_deps_table";
 import VisibleChaptersRow from "./visible_chapters_table";
+import VisibleNodesRow from "./visible_nodes_table";
 import VisibleQuizConfigRow from "./visible_quiz_config_table";
 import VisibleQuizOptionsRow from "./visible_quiz_options_table";
 import VisibleQuizQuestionsRow from "./visible_quiz_questions_table";
@@ -189,6 +191,13 @@ const tablesSchema = __schema({
     constraints: [
     ],
   }, VisibleChaptersRow),
+  visibleNodes: __table({
+    name: 'visible_nodes',
+    indexes: [
+    ],
+    constraints: [
+    ],
+  }, VisibleNodesRow),
   visibleQuizConfig: __table({
     name: 'visible_quiz_config',
     indexes: [
@@ -235,6 +244,7 @@ const tablesSchema = __schema({
 
 /** The schema information for all reducers in this module. This is defined the same way as the reducers would have been defined in the server, except the body of the reducer is omitted in code generation. */
 const reducersSchema = __reducers(
+  __reducerSchema("append_node", AppendNodeReducer),
   __reducerSchema("authorize_worker", AuthorizeWorkerReducer),
   __reducerSchema("claim_username", ClaimUsernameReducer),
   __reducerSchema("complete_block", CompleteBlockReducer),
@@ -283,6 +293,8 @@ type __SchemaWithTableAccessorAliases = Omit<typeof tablesSchema.schemaType, "ta
     readonly "visible_chapter_deps": Omit<typeof tablesSchema.schemaType.tables["visibleChapterDeps"], "accessorName"> & { readonly accessorName: "visible_chapter_deps" };
     /** @deprecated Use `visibleChapters` instead. This alias will be removed in the next major version. */
     readonly "visible_chapters": Omit<typeof tablesSchema.schemaType.tables["visibleChapters"], "accessorName"> & { readonly accessorName: "visible_chapters" };
+    /** @deprecated Use `visibleNodes` instead. This alias will be removed in the next major version. */
+    readonly "visible_nodes": Omit<typeof tablesSchema.schemaType.tables["visibleNodes"], "accessorName"> & { readonly accessorName: "visible_nodes" };
     /** @deprecated Use `visibleQuizConfig` instead. This alias will be removed in the next major version. */
     readonly "visible_quiz_config": Omit<typeof tablesSchema.schemaType.tables["visibleQuizConfig"], "accessorName"> & { readonly accessorName: "visible_quiz_config" };
     /** @deprecated Use `visibleQuizOptions` instead. This alias will be removed in the next major version. */
@@ -322,6 +334,7 @@ const tableAccessorAliases = {
   "visible_branches": "visibleBranches",
   "visible_chapter_deps": "visibleChapterDeps",
   "visible_chapters": "visibleChapters",
+  "visible_nodes": "visibleNodes",
   "visible_quiz_config": "visibleQuizConfig",
   "visible_quiz_options": "visibleQuizOptions",
   "visible_quiz_questions": "visibleQuizQuestions",
@@ -366,6 +379,8 @@ export type DbView = __DbViewBase & {
   readonly "visible_chapter_deps": __DbViewBase["visibleChapterDeps"];
   /** @deprecated Use `visibleChapters` instead. This alias will be removed in the next major version. */
   readonly "visible_chapters": __DbViewBase["visibleChapters"];
+  /** @deprecated Use `visibleNodes` instead. This alias will be removed in the next major version. */
+  readonly "visible_nodes": __DbViewBase["visibleNodes"];
   /** @deprecated Use `visibleQuizConfig` instead. This alias will be removed in the next major version. */
   readonly "visible_quiz_config": __DbViewBase["visibleQuizConfig"];
   /** @deprecated Use `visibleQuizOptions` instead. This alias will be removed in the next major version. */
@@ -400,6 +415,8 @@ export type Tables = __TablesBase & {
   readonly "visible_chapter_deps": __TablesBase["visibleChapterDeps"];
   /** @deprecated Use `visibleChapters` instead. This alias will be removed in the next major version. */
   readonly "visible_chapters": __TablesBase["visibleChapters"];
+  /** @deprecated Use `visibleNodes` instead. This alias will be removed in the next major version. */
+  readonly "visible_nodes": __TablesBase["visibleNodes"];
   /** @deprecated Use `visibleQuizConfig` instead. This alias will be removed in the next major version. */
   readonly "visible_quiz_config": __TablesBase["visibleQuizConfig"];
   /** @deprecated Use `visibleQuizOptions` instead. This alias will be removed in the next major version. */

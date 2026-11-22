@@ -211,7 +211,8 @@ stage "anonymous"     "client/e2e/anonymous.spec.ts" \
 # register its schemas, a revoked worker is refused from its next call, a malformed
 # view is refused on write, a private work reaches only its owner and workers, and the
 # work tables cannot be subscribed to. Since M17.2 it also holds a work's branches: a
-# trunk made with each work, never more visible than the work.
+# trunk made with each work, never more visible than the work, and its nodes (M17.3),
+# appended only at a branch's head by its owner or a worker.
 stage "works"         "client/e2e/works.spec.ts" \
   "cd client && npm run --silent test:e2e -- --project=works"
 

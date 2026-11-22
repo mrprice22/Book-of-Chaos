@@ -6,6 +6,7 @@
 import { type Infer as __Infer } from "spacetimedb";
 
 // Import all reducer arg schemas
+import AppendNodeReducer from "../append_node_reducer";
 import AuthorizeWorkerReducer from "../authorize_worker_reducer";
 import ClaimUsernameReducer from "../claim_username_reducer";
 import CompleteBlockReducer from "../complete_block_reducer";
@@ -28,6 +29,7 @@ import UpdateBookReducer from "../update_book_reducer";
 import UpdateChapterReducer from "../update_chapter_reducer";
 import UpdateWorkReducer from "../update_work_reducer";
 
+export type AppendNodeParams = __Infer<typeof AppendNodeReducer>;
 export type AuthorizeWorkerParams = __Infer<typeof AuthorizeWorkerReducer>;
 export type ClaimUsernameParams = __Infer<typeof ClaimUsernameReducer>;
 export type CompleteBlockParams = __Infer<typeof CompleteBlockReducer>;
