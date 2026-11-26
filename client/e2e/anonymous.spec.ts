@@ -428,6 +428,9 @@ function writingCalls(ids: Ids) {
       r.registerSchema({ workId, schemaId: 'demo.v1', jsonSchema: '{}', viewManifest: undefined }),
     append_node: (r) => r.appendNode({ branchId, parent: head, payloadJson: '{}' }),
     fork: (r) => r.fork({ nodeId: head ?? '01ARYZ6S41TSV4RRFFQ69G5FAV', payloadJson: '{}' }),
+    share_branch: (r) => r.shareBranch({ branchId, visibility: { tag: 'Public' } }),
+    hide_branch: (r) => r.hideBranch({ branchId, hidden: false }),
+    purge_branch: (r) => r.purgeBranch({ branchId }),
   };
   return calls;
 }

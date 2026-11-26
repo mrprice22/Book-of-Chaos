@@ -467,13 +467,24 @@ pub struct Node {
 }
 
 /// Who may read a branch (M17.2), within those who may read its work
-/// (`rules::can_read_branch`). `Shared` is read as `Private` until M17.5 gives it a
-/// reader of its own.
+/// (`rules::can_read_branch`): `Shared` adds every signed-in reader of the work, and
+/// `Public` anonymous ones too (decided 2026-11-25). Set by the branch's owner with
+/// `share_branch` (M17.5).
 #[derive(SpacetimeType, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BranchVisibility {
     Private,
     Shared,
     Public,
+}
+
+impl BranchVisibility {
+    fn reach(self) -> rules::BranchReach {
+        match self {
+            BranchVisibility::Private => rules::BranchReach::Private,
+            BranchVisibility::Shared => rules::BranchReach::Shared,
+            BranchVisibility::Public => rules::BranchReach::Public,
+        }
+    }
 }
 
 /// A line through a work's timeline (M17.2). A work's first branch, its trunk, is
@@ -971,6 +982,95 @@ pub fn fork(ctx: &ReducerContext, node_id: String, payload_json: String) -> Resu
     Ok(())
 }
 
+/// Set who reads a branch (M17.5): `Private`, `Shared` with every signed-in reader of
+/// its work, or `Public` to anonymous readers too. The branch's owner only, on their
+/// own branch. A branch is never more visible than its work, and a hidden one stays
+/// hidden whatever this says.
+#[spacetimedb::reducer]
+pub fn share_branch(
+    ctx: &ReducerContext,
+    branch_id: u64,
+    visibility: BranchVisibility,
+) -> Result<(), String> {
+    // Authorization first: signed in, then the branch's owner.
+    rules::require_signed_in(caller_signed_in(ctx))?;
+    let branch = find_branch(ctx, branch_id)?;
+    rules::can_share_branch(true, branch.owner == ctx.sender())?;
+
+    ctx.db.branches().branch_id().update(Branch {
+        visibility,
+        ..branch
+    });
+    Ok(())
+}
+
+/// Hide or unhide a branch of a work (M17.5), the work owner's moderation. A hidden
+/// branch is read only by its owner, the work's owner and the work's workers.
+#[spacetimedb::reducer]
+pub fn hide_branch(ctx: &ReducerContext, branch_id: u64, hidden: bool) -> Result<(), String> {
+    // Authorization first: signed in, then the owner of the branch's work.
+    rules::require_signed_in(caller_signed_in(ctx))?;
+    let branch = find_branch(ctx, branch_id)?;
+    rules::can_hide_branch(true, work_owned_by_caller(ctx, branch.work_id))?;
+
+    ctx.db
+        .branches()
+        .branch_id()
+        .update(Branch { hidden, ..branch });
+    Ok(())
+}
+
+/// Delete a hidden branch and every node on it (M17.5): the timeline's one deletion,
+/// which `scripts/append-only.sh` allows here and nowhere else. The work's owner
+/// only. Never the trunk, and never a branch another fork grew from, whose first
+/// node would then name a parent that is gone.
+#[spacetimedb::reducer]
+pub fn purge_branch(ctx: &ReducerContext, branch_id: u64) -> Result<(), String> {
+    // Authorization first: signed in, then the owner of the branch's work.
+    rules::require_signed_in(caller_signed_in(ctx))?;
+    let branch = find_branch(ctx, branch_id)?;
+    let is_work_owner = work_owned_by_caller(ctx, branch.work_id);
+    rules::can_hide_branch(true, is_work_owner)?;
+    let target = rules::PurgeTarget {
+        is_hidden: branch.hidden,
+        is_trunk: branch.fork_node.is_none(),
+        has_dependent_forks: forks_grown_from(ctx, &branch),
+    };
+    rules::can_purge_branch(true, is_work_owner, target)?;
+
+    ctx.db.nodes().branch_id().delete(branch_id);
+    ctx.db.branches().branch_id().delete(branch_id);
+    Ok(())
+}
+
+/// Is the caller the owner of this work? False for a work that no longer exists.
+fn work_owned_by_caller(ctx: &ReducerContext, work_id: u64) -> bool {
+    ctx.db
+        .works()
+        .work_id()
+        .find(work_id)
+        .is_some_and(|work| work.owner == ctx.sender())
+}
+
+/// Did another branch of the work fork from a node on this one? A fork's first node
+/// has its parent on the branch it forked from (M17.4).
+fn forks_grown_from(ctx: &ReducerContext, branch: &Branch) -> bool {
+    ctx.db
+        .branches()
+        .work_id()
+        .filter(branch.work_id)
+        .filter(|other| other.branch_id != branch.branch_id)
+        .filter_map(|other| other.fork_node)
+        .filter_map(|fork_node| ctx.db.nodes().node_id().find(&fork_node)?.parent)
+        .any(|parent| {
+            ctx.db
+                .nodes()
+                .node_id()
+                .find(&parent)
+                .is_some_and(|node| node.branch_id == branch.branch_id)
+        })
+}
+
 /// The forks made on this work in the fork window, by the caller and by anyone.
 /// A fork is a branch with a fork node; the trunk is not one.
 fn forks_today(ctx: &ReducerContext, work_id: u64) -> rules::ForksToday {
@@ -1008,10 +1108,11 @@ fn caller_reads_branch(ctx: &ReducerContext, work: &Work, branch: &Branch) -> bo
         is_worker,
         work.visibility == WorkVisibility::Public,
     ) && rules::can_read_branch(
+        caller_signed_in(ctx),
         branch.owner == me,
         is_work_owner,
         is_worker,
-        branch.visibility == BranchVisibility::Public,
+        branch.visibility.reach(),
         branch.hidden,
     )
 }
@@ -2150,6 +2251,7 @@ fn visible_nodes(ctx: &ViewContext) -> Vec<Node> {
 
 fn readable_branches(ctx: &ViewContext) -> Vec<Branch> {
     let me = ctx.sender();
+    let signed_in = ctx.db.signed_in().identity().find(me).is_some();
     let worker_of: Vec<u64> = ctx
         .db
         .work_workers()
@@ -2168,10 +2270,11 @@ fn readable_branches(ctx: &ViewContext) -> Vec<Branch> {
                 .filter(work.work_id)
                 .filter(move |branch| {
                     rules::can_read_branch(
+                        signed_in,
                         branch.owner == me,
                         is_work_owner,
                         is_worker,
-                        branch.visibility == BranchVisibility::Public,
+                        branch.visibility.reach(),
                         branch.hidden,
                     )
                 })

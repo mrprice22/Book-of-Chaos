@@ -36,41 +36,29 @@ didn't work" is not an entry.
 
 ## Open
 
-### M17.5 — what a `shared` branch is, and who may share one
-**Date:** 2026-11-22
-**Tried:** M17.1–M17.4 are built without needing the answer. `branches.visibility` has
-the three values the scope names (`private`, `shared`, `public`), and
-`rules::can_read_branch` reads `shared` exactly as `private` for now (fail closed), so no
-existing branch can leak. M17.5's `share_branch` is the first code that can make a branch
-`shared`, so the meaning has to exist before it does.
-**Blocker:** neither `v0.3-scope.md`, the backlog, the design doc nor the decisions define
-who reads a `shared` branch as opposed to a `public` one. It is a read boundary on
-someone's private fork, which is a choice you would care about, not an implementation
-detail. Second, smaller: the M17.5 line "(the work owner only, a hidden branch only, the
-tree's one deletion)" can be read as applying to all three reducers, or only to
-`purge_branch`. Today a fork is its owner's, and the work's owner already reads it (M17.2).
-**Options:**
-- **A. Signed-in readers of the work** (recommended for v0.3). `shared` adds every
-  signed-in caller who can read the work; `public` adds anonymous callers too. No new table,
-  one more argument to `can_read_branch`. Weakness: it is a sign-in gate, not what most
-  people mean by "share".
-- **B. Anyone with the link** (unlisted). The usual meaning of "share". A view cannot take a
-  link secret as an argument, so opening a link would call a reducer that records the caller
-  as a reader: a `branch_readers` table, a share token per branch, and a revoke. Roughly a
-  task of its own.
-- **C. Named readers.** The branch owner lists identities. The same table as B, without the
-  token. Needs a way to find someone's identity, which has no UI today.
-- **D. Drop `shared`** from v0.3: `private` and `public` only. The smallest. It changes a
-  sentence of the approved scope.
-
-And who calls each reducer. My reading: the **branch owner** sets their own branch's
-visibility with `share_branch`; the **work owner** hides and unhides any branch of their work
-with `hide_branch` (moderation); and `purge_branch` is the work owner's only, on a hidden
-branch only, the tree's one deletion.
-**Needs:** a letter (A–D, or your own definition), and a yes or a correction on who calls
-each of the three reducers.
+Nothing is blocked.
 
 ## Resolved
+
+### M17.5 — what a `shared` branch is, and who may share one (opened 2026-11-22)
+**Resolved:** 2026-11-25, by the human choosing **option A** and confirming the callers as
+proposed.
+
+- A **`shared`** branch is read by every signed-in caller who can read the work. A
+  **`public`** one is read by anonymous callers too. A hidden branch is read by neither:
+  hiding wins over both. This is `rules::can_read_branch`, which now takes the caller's
+  sign-in status and a `BranchReach`.
+- **`share_branch`** is the branch owner's, on their own branch. The work's owner cannot
+  share someone else's fork, but can hide it.
+- **`hide_branch`** is the work owner's, on any branch of the work, including the trunk.
+  It also unhides.
+- **`purge_branch`** is the work owner's only, on a hidden branch only, and is the tree's
+  one deletion. `scripts/append-only.sh` allows exactly that one call, on one line, inside
+  `fn purge_branch`.
+
+Two defaults were taken, not asked: the trunk cannot be purged, and neither can a branch
+another fork grew from until that fork is purged first. Either purge would leave nodes
+whose parent names nothing.
 
 ### M15.3 — the write gate leaves M15.2's carry-over with nothing to carry, and no way to test it (opened 2026-11-20)
 **Resolved:** 2026-11-20, by the human choosing option 2: retire the carry-over. `begin_link`,

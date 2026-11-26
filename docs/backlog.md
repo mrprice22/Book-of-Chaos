@@ -668,9 +668,8 @@ name and green without it.
       the work; the branch's owner, the work's owner and its workers always read it;
       anyone else reads a public branch that is not hidden. `create_work` makes each
       work's trunk (public, no head yet), since no task made a first branch and M17.3
-      appends at a head. **`shared` has no meaning in the scope yet**, so it is read as
-      `private` (fail closed) until the human says who a shared branch is for; M17.5,
-      which shares branches, needs that answer
+      appends at a head. `shared` was read as `private` (fail closed) until the human
+      said who a shared branch is for, which M17.5 settled
 - [x] **M17.3** `append_node`: only at the branch head, only by the branch owner or an
       authorized worker
       The caller names the `parent` it is appending to, and anything but the head
@@ -685,8 +684,14 @@ name and green without it.
       exist otherwise), then the policy: open, and under both caps, counted over a rolling
       24 hours from the work's forked branches. The work's owner is bound by none of it.
       Live in `works`, down to every field of the original branch's nodes being identical
-- [~] **M17.5** `share_branch`, `hide_branch`, and `purge_branch` (the work owner only, a
+- [x] **M17.5** `share_branch`, `hide_branch`, and `purge_branch` (the work owner only, a
       hidden branch only, the tree's one deletion)
+      Decided 2026-11-25 (docs/blocked.md): `shared` reaches every signed-in reader of the
+      work, `public` anonymous readers too, and hiding wins over both. `share_branch` is
+      the branch owner's, `hide_branch` (and unhide) the work owner's on any branch, and
+      `purge_branch` the work owner's on a hidden branch, never the trunk and never a
+      branch another fork grew from. The append-only gate allows that one delete, in
+      that one function. Live in `works`
 
 **Acceptance:** an append anywhere but the head is refused, an existing node cannot be changed
 by any reducer, a fork creates a sibling, and the original branch's nodes are byte-identical

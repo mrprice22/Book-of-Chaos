@@ -891,25 +891,105 @@ pub fn can_read_work(is_owner: bool, is_authorized_worker: bool, is_public: bool
     is_owner || is_authorized_worker || is_public
 }
 
+/// How far a branch reaches past the people who always read it (M17.2, M17.5): the
+/// core's copy of `BranchVisibility`, so these rules take no database types.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BranchReach {
+    /// Its owner, the work's owner and the work's workers.
+    Private,
+    /// Also every signed-in caller who can read the work.
+    Shared,
+    /// Also anonymous callers who can read the work.
+    Public,
+}
+
 /// Pure: may a caller who can read a work read one of its branches (M17.2)? The
 /// view asks `can_read_work` first, so a branch is never more visible than its work.
 ///
 /// The branch's owner, the work's owner and the work's workers always may. A worker
 /// writes the branch's responses, and is the work owner's agent, so a branch hidden
 /// from the work owner would not be hidden from anyone who matters; the work owner is
-/// also the one who hides and purges branches (M17.5). Anyone else may read a public
-/// branch that is not hidden.
-///
-/// `shared` is not `public` here: until M17.5 gives it a reader of its own, a shared
-/// branch is read as a private one, so the meaning chosen later can only widen it.
+/// also the one who hides and purges branches (M17.5). Anyone else may read a branch
+/// that is not hidden, if it is public, or if it is shared and they are signed in
+/// (decided 2026-11-25, docs/blocked.md). Hiding wins over both.
 pub fn can_read_branch(
+    signed_in: bool,
     is_branch_owner: bool,
     is_work_owner: bool,
     is_work_worker: bool,
-    is_public: bool,
+    reach: BranchReach,
     is_hidden: bool,
 ) -> bool {
-    is_branch_owner || is_work_owner || is_work_worker || (is_public && !is_hidden)
+    let reaches = match reach {
+        BranchReach::Private => false,
+        BranchReach::Shared => signed_in,
+        BranchReach::Public => true,
+    };
+    is_branch_owner || is_work_owner || is_work_worker || (reaches && !is_hidden)
+}
+
+/// The refusal from `share_branch` for anyone but the branch's owner.
+pub const NOT_BRANCH_OWNER: &str = "Only the owner of this branch can change who reads it.";
+
+/// Pure: `share_branch` (M17.5). The branch's owner, signed in, sets who reads their
+/// own branch. Not the work's owner, who hides a branch instead (`can_hide_branch`).
+pub fn can_share_branch(signed_in: bool, is_branch_owner: bool) -> Result<(), String> {
+    require_signed_in(signed_in)?;
+    if !is_branch_owner {
+        return Err(NOT_BRANCH_OWNER.to_string());
+    }
+    Ok(())
+}
+
+/// The refusal from `hide_branch` and `purge_branch` for anyone but the work's owner.
+pub const NOT_BRANCH_MODERATOR: &str =
+    "Only the owner of this work can hide or purge its branches.";
+
+/// Pure: `hide_branch` (M17.5). The work's owner, signed in, hides or unhides any
+/// branch of their work. A hidden branch is read only by those who always read it.
+pub fn can_hide_branch(signed_in: bool, is_work_owner: bool) -> Result<(), String> {
+    require_signed_in(signed_in)?;
+    if !is_work_owner {
+        return Err(NOT_BRANCH_MODERATOR.to_string());
+    }
+    Ok(())
+}
+
+/// The refusals from `purge_branch` once the caller is the work's owner.
+pub const PURGE_NOT_HIDDEN: &str = "Hide this branch before purging it.";
+pub const PURGE_TRUNK: &str = "A work's first branch cannot be purged.";
+pub const PURGE_HAS_FORKS: &str =
+    "Other branches grew from this one. Purge the branches that grew from it first.";
+
+/// What `purge_branch` needs to know about the branch, gathered by the reducer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PurgeTarget {
+    pub is_hidden: bool,
+    pub is_trunk: bool,
+    /// Another branch's fork node has its parent on this branch.
+    pub has_dependent_forks: bool,
+}
+
+/// Pure: `purge_branch` (M17.5), the timeline's one deletion. The work's owner,
+/// signed in, on a branch already hidden. Never the trunk, and never a branch another
+/// fork grew from: that fork's first node names a parent on this branch, which would
+/// then name nothing.
+pub fn can_purge_branch(
+    signed_in: bool,
+    is_work_owner: bool,
+    target: PurgeTarget,
+) -> Result<(), String> {
+    can_hide_branch(signed_in, is_work_owner)?;
+    if target.is_trunk {
+        return Err(PURGE_TRUNK.to_string());
+    }
+    if !target.is_hidden {
+        return Err(PURGE_NOT_HIDDEN.to_string());
+    }
+    if target.has_dependent_forks {
+        return Err(PURGE_HAS_FORKS.to_string());
+    }
+    Ok(())
 }
 
 /// The refusal from `append_node` for a signed-in caller who neither owns the branch
@@ -1920,53 +2000,193 @@ mod tests {
     }
 
     #[test]
-    fn a_branch_is_read_by_its_owner_the_works_owner_and_workers_and_by_anyone_once_public() {
-        // (branch owner, work owner, work worker, public, hidden) -> may read
+    fn a_branch_is_read_by_those_who_always_read_it_and_by_whom_its_reach_allows() {
+        use BranchReach::{Private, Public, Shared};
+        // (signed in, branch owner, work owner, work worker, reach, hidden) -> may read
         let cases = [
             (
-                (true, false, false, false, false),
+                (true, true, false, false, Private, false),
                 true,
                 "its owner, private",
             ),
-            ((true, false, false, false, true), true, "its owner, hidden"),
             (
-                (false, true, false, false, false),
+                (true, true, false, false, Private, true),
+                true,
+                "its owner, hidden",
+            ),
+            (
+                (true, false, true, false, Private, false),
                 true,
                 "the work owner, private",
             ),
             (
-                (false, true, false, true, true),
+                (true, false, true, false, Public, true),
                 true,
                 "the work owner, hidden",
             ),
             (
-                (false, false, true, false, false),
+                (false, false, false, true, Private, false),
                 true,
                 "a worker, private",
             ),
-            ((false, false, true, false, true), true, "a worker, hidden"),
-            ((false, false, false, true, false), true, "anyone, public"),
             (
-                (false, false, false, true, true),
+                (false, false, false, true, Shared, true),
+                true,
+                "a worker, hidden",
+            ),
+            (
+                (false, false, false, false, Public, false),
+                true,
+                "anyone, public",
+            ),
+            (
+                (true, false, false, false, Public, false),
+                true,
+                "signed in, public",
+            ),
+            (
+                (false, false, false, false, Public, true),
                 false,
                 "anyone, public but hidden",
             ),
             (
-                (false, false, false, false, false),
-                false,
-                "anyone, private or shared",
+                (true, false, false, false, Shared, false),
+                true,
+                "signed in, shared",
             ),
             (
-                (false, false, false, false, true),
+                (false, false, false, false, Shared, false),
                 false,
-                "anyone, private and hidden",
+                "signed out, shared",
+            ),
+            (
+                (true, false, false, false, Shared, true),
+                false,
+                "signed in, shared but hidden",
+            ),
+            (
+                (true, false, false, false, Private, false),
+                false,
+                "signed in, private",
+            ),
+            (
+                (false, false, false, false, Private, false),
+                false,
+                "anyone, private",
+            ),
+            (
+                (true, false, false, false, Private, true),
+                false,
+                "signed in, private and hidden",
             ),
         ];
-        for ((branch_owner, work_owner, worker, public, hidden), want, who) in cases {
+        for ((signed_in, branch_owner, work_owner, worker, reach, hidden), want, who) in cases {
             assert_eq!(
-                can_read_branch(branch_owner, work_owner, worker, public, hidden),
+                can_read_branch(signed_in, branch_owner, work_owner, worker, reach, hidden),
                 want,
                 "{who}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_signed_in_branch_owner_shares_a_branch() {
+        assert_eq!(can_share_branch(true, true), Ok(()));
+        assert_eq!(
+            can_share_branch(true, false),
+            Err(NOT_BRANCH_OWNER.to_string())
+        );
+        assert_eq!(
+            can_share_branch(false, true),
+            Err(NOT_SIGNED_IN.to_string())
+        );
+        assert_eq!(
+            can_share_branch(false, false),
+            Err(NOT_SIGNED_IN.to_string())
+        );
+    }
+
+    #[test]
+    fn only_the_signed_in_work_owner_hides_a_branch() {
+        assert_eq!(can_hide_branch(true, true), Ok(()));
+        assert_eq!(
+            can_hide_branch(true, false),
+            Err(NOT_BRANCH_MODERATOR.to_string())
+        );
+        assert_eq!(can_hide_branch(false, true), Err(NOT_SIGNED_IN.to_string()));
+    }
+
+    #[test]
+    fn the_work_owner_purges_only_a_hidden_fork_nothing_grew_from() {
+        let ok = PurgeTarget {
+            is_hidden: true,
+            is_trunk: false,
+            has_dependent_forks: false,
+        };
+        assert_eq!(can_purge_branch(true, true, ok), Ok(()));
+        let cases = [
+            ((false, true, ok), NOT_SIGNED_IN, "signed out"),
+            (
+                (true, false, ok),
+                NOT_BRANCH_MODERATOR,
+                "not the work owner",
+            ),
+            (
+                (
+                    true,
+                    true,
+                    PurgeTarget {
+                        is_hidden: false,
+                        ..ok
+                    },
+                ),
+                PURGE_NOT_HIDDEN,
+                "not hidden",
+            ),
+            (
+                (
+                    true,
+                    true,
+                    PurgeTarget {
+                        is_trunk: true,
+                        ..ok
+                    },
+                ),
+                PURGE_TRUNK,
+                "the trunk",
+            ),
+            (
+                (
+                    true,
+                    true,
+                    PurgeTarget {
+                        has_dependent_forks: true,
+                        ..ok
+                    },
+                ),
+                PURGE_HAS_FORKS,
+                "a fork grew from it",
+            ),
+            // Authorization is told before anything about the branch.
+            (
+                (
+                    true,
+                    false,
+                    PurgeTarget {
+                        is_hidden: false,
+                        is_trunk: true,
+                        has_dependent_forks: true,
+                    },
+                ),
+                NOT_BRANCH_MODERATOR,
+                "a stranger, on the trunk",
+            ),
+        ];
+        for ((signed_in, owner, target), want, why) in cases {
+            assert_eq!(
+                can_purge_branch(signed_in, owner, target),
+                Err(want.to_string()),
+                "{why}"
             );
         }
     }

@@ -44,7 +44,9 @@ import CreateChapterReducer from "./create_chapter_reducer";
 import CreateWorkReducer from "./create_work_reducer";
 import DeleteBlockReducer from "./delete_block_reducer";
 import ForkReducer from "./fork_reducer";
+import HideBranchReducer from "./hide_branch_reducer";
 import PublishBookReducer from "./publish_book_reducer";
+import PurgeBranchReducer from "./purge_branch_reducer";
 import RegisterSchemaReducer from "./register_schema_reducer";
 import ReorderChaptersReducer from "./reorder_chapters_reducer";
 import RevokeWorkerReducer from "./revoke_worker_reducer";
@@ -52,6 +54,7 @@ import SetAnonymousAccessReducer from "./set_anonymous_access_reducer";
 import SetBlockDepsReducer from "./set_block_deps_reducer";
 import SetChapterDepsReducer from "./set_chapter_deps_reducer";
 import SetQuizReducer from "./set_quiz_reducer";
+import ShareBranchReducer from "./share_branch_reducer";
 import SubmitQuizReducer from "./submit_quiz_reducer";
 import UpdateBlockReducer from "./update_block_reducer";
 import UpdateBookReducer from "./update_book_reducer";
@@ -255,7 +258,9 @@ const reducersSchema = __reducers(
   __reducerSchema("create_work", CreateWorkReducer),
   __reducerSchema("delete_block", DeleteBlockReducer),
   __reducerSchema("fork", ForkReducer),
+  __reducerSchema("hide_branch", HideBranchReducer),
   __reducerSchema("publish_book", PublishBookReducer),
+  __reducerSchema("purge_branch", PurgeBranchReducer),
   __reducerSchema("register_schema", RegisterSchemaReducer),
   __reducerSchema("reorder_chapters", ReorderChaptersReducer),
   __reducerSchema("revoke_worker", RevokeWorkerReducer),
@@ -263,6 +268,7 @@ const reducersSchema = __reducers(
   __reducerSchema("set_block_deps", SetBlockDepsReducer),
   __reducerSchema("set_chapter_deps", SetChapterDepsReducer),
   __reducerSchema("set_quiz", SetQuizReducer),
+  __reducerSchema("share_branch", ShareBranchReducer),
   __reducerSchema("submit_quiz", SubmitQuizReducer),
   __reducerSchema("update_block", UpdateBlockReducer),
   __reducerSchema("update_book", UpdateBookReducer),

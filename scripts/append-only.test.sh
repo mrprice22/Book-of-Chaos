@@ -91,6 +91,54 @@ mkdir -p "$d/server/src/timeline"
 printf 'fn f(ctx: &ReducerContext, n: Node) { ctx.db.nodes().node_id().try_update(n); }\n' >"$d/server/src/timeline/mod.rs"
 expect fail "a change in another file, in a subdirectory" "$d"
 
+# purge <name>: a fresh tree with the one sanctioned purge, M17.5's.
+purge() {
+  local d
+  d="$(fresh "$1")"
+  cat >>"$d/server/src/lib.rs" <<'RS'
+#[spacetimedb::reducer]
+pub fn purge_branch(ctx: &ReducerContext, branch_id: u64) -> Result<(), String> {
+    ctx.db.nodes().branch_id().delete(branch_id);
+    Ok(())
+}
+RS
+  printf '%s' "$d"
+}
+
+d="$(purge purge)"
+expect pass "the one purge, on one line, inside fn purge_branch" "$d"
+
+d="$(purge purge-twice)"
+printf 'fn purge_again(ctx: &ReducerContext) { ctx.db.nodes().branch_id().delete(1); }\n' >>"$d/server/src/lib.rs"
+expect fail "a second purge, in another function" "$d"
+
+d="$(purge purge-twice-in-place)"
+sed -i 's/^\(    ctx.db.nodes().branch_id().delete(branch_id);\)$/\1\n\1/' "$d/server/src/lib.rs"
+expect fail "the purge's delete written twice inside fn purge_branch" "$d"
+
+d="$(fresh purge-elsewhere)"
+printf 'pub fn tidy(ctx: &ReducerContext) {\n    ctx.db.nodes().branch_id().delete(1);\n}\n' >>"$d/server/src/lib.rs"
+expect fail "the purge's delete outside fn purge_branch" "$d"
+
+d="$(fresh purge-split)"
+cat >>"$d/server/src/lib.rs" <<'RS'
+pub fn purge_branch(ctx: &ReducerContext, branch_id: u64) {
+    ctx.db
+        .nodes()
+        .branch_id()
+        .delete(branch_id);
+}
+RS
+expect fail "the purge's delete split over lines, so its place cannot be checked" "$d"
+
+d="$(purge purge-other-index)"
+printf 'pub fn purge_branch_too(ctx: &ReducerContext) { ctx.db.nodes().work_id().delete(1); }\n' >>"$d/server/src/lib.rs"
+expect fail "a delete through another index, beside the purge" "$d"
+
+d="$(purge purge-plus-update)"
+printf 'fn f(ctx: &ReducerContext, n: Node) { ctx.db.nodes().branch_id().update(n); }\n' >>"$d/server/src/lib.rs"
+expect fail "an update through the purge's index" "$d"
+
 d="$(fresh renamed)"
 sed -i 's/accessor = nodes/accessor = timeline_nodes/' "$d/server/src/lib.rs"
 expect fail "the table renamed, leaving the guard nothing to guard" "$d"

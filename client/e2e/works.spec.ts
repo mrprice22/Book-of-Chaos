@@ -629,3 +629,126 @@ test('fork is refused to a caller who is not signed in, or cannot read the node'
   expect(await refusalFrom(anon.conn.reducers.fork({ nodeId: secret, payloadJson: '{}' }))).toBe(NOT_SIGNED_IN);
   expect(branchesOf(owner, work.workId), 'no branch was made').toHaveLength(1);
 });
+
+// ---------------------------------------------------------------------------
+// Sharing, hiding and purging (M17.5). `shared` reaches every signed-in reader of
+// the work, `public` anonymous ones too, and hiding wins over both.
+// ---------------------------------------------------------------------------
+
+/** The exact text of `rules::NOT_BRANCH_OWNER`, `NOT_BRANCH_MODERATOR` and the purge refusals. */
+const NOT_BRANCH_OWNER = 'Only the owner of this branch can change who reads it.';
+const NOT_BRANCH_MODERATOR = 'Only the owner of this work can hide or purge its branches.';
+const PURGE_NOT_HIDDEN = 'Hide this branch before purging it.';
+const PURGE_TRUNK = "A work's first branch cannot be purged.";
+const PURGE_HAS_FORKS = 'Other branches grew from this one. Purge the branches that grew from it first.';
+
+const sees = (caller: Caller, workId: bigint, branchId: bigint) =>
+  branchesOf(caller, workId).some((b) => b.branchId === branchId);
+
+/** Wait until `caller` does, or does not, read the branch. */
+const settles = (caller: Caller, workId: bigint, branchId: bigint, want: boolean, what: string) =>
+  waitFor(() => (sees(caller, workId, branchId) === want ? true : undefined), what);
+
+/** A line of three on a public, open work, and a fork of its middle node by a new reader. */
+async function forkedLine() {
+  const line = await lineOfThree(OPEN());
+  const forker = await subscribed(connectSignedIn(issuer));
+  await waitFor(() => nodesOf(forker, line.trunkId).find((n) => n.nodeId === line.c), 'the trunk, for the forker');
+  await forker.conn.reducers.fork({ nodeId: line.b, payloadJson: '{"n":"2, mine"}' });
+  const fork = await forkOf(forker, line.work.workId);
+  return { ...line, forker, fork };
+}
+
+test('a shared branch is read by signed-in readers of the work, and a public one by anonymous ones too', async () => {
+  const { work, trunkId, forker, fork } = await forkedLine();
+  const stranger = await subscribed(connectSignedIn(issuer));
+  const anon = await subscribed(connectAs());
+  for (const reader of [stranger, anon]) await settles(reader, work.workId, trunkId, true, 'the trunk');
+  expect(sees(stranger, work.workId, fork.branchId), 'private, to a stranger').toBe(false);
+
+  // Only the branch's owner shares it: not a stranger, and not the work's owner.
+  const shared = { branchId: fork.branchId, visibility: { tag: 'Shared' } as const };
+  expect(await refusalFrom(stranger.conn.reducers.shareBranch(shared))).toBe(NOT_BRANCH_OWNER);
+  expect(await refusalFrom(owner.conn.reducers.shareBranch(shared))).toBe(NOT_BRANCH_OWNER);
+  expect(await refusalFrom(anon.conn.reducers.shareBranch(shared))).toBe(NOT_SIGNED_IN);
+  expect(await refusalFrom(forker.conn.reducers.shareBranch(shared)), 'the control').toBe('');
+
+  await settles(stranger, work.workId, fork.branchId, true, 'the shared fork, for a signed-in stranger');
+  await waitFor(() => nodesOf(stranger, fork.branchId).find((n) => n.nodeId === fork.forkNode), 'its node');
+  expect(sees(anon, work.workId, fork.branchId), 'shared, to an anonymous caller').toBe(false);
+  expect(nodesOf(anon, fork.branchId)).toEqual([]);
+
+  await forker.conn.reducers.shareBranch({ branchId: fork.branchId, visibility: { tag: 'Public' } });
+  await settles(anon, work.workId, fork.branchId, true, 'the public fork, for an anonymous caller');
+  await waitFor(() => nodesOf(anon, fork.branchId).find((n) => n.nodeId === fork.forkNode), 'its node, anonymously');
+
+  // And back: private again, for both.
+  await forker.conn.reducers.shareBranch({ branchId: fork.branchId, visibility: { tag: 'Private' } });
+  await settles(anon, work.workId, fork.branchId, false, 'private again, anonymously');
+  await settles(stranger, work.workId, fork.branchId, false, 'private again, signed in');
+});
+
+test('the work’s owner hides any branch from everyone but those who always read it, and unhides it', async () => {
+  const { work, trunkId, forker, fork } = await forkedLine();
+  await forker.conn.reducers.shareBranch({ branchId: fork.branchId, visibility: { tag: 'Public' } });
+  const stranger = await subscribed(connectSignedIn(issuer));
+  await settles(stranger, work.workId, fork.branchId, true, 'the public fork');
+
+  const hide = { branchId: fork.branchId, hidden: true };
+  expect(await refusalFrom(forker.conn.reducers.hideBranch(hide)), 'not its own branch owner').toBe(NOT_BRANCH_MODERATOR);
+  expect(await refusalFrom(stranger.conn.reducers.hideBranch(hide))).toBe(NOT_BRANCH_MODERATOR);
+  expect(await refusalFrom(owner.conn.reducers.hideBranch(hide)), 'the control').toBe('');
+
+  await settles(stranger, work.workId, fork.branchId, false, 'hidden from a stranger');
+  expect(nodesOf(stranger, fork.branchId)).toEqual([]);
+  expect(sees(forker, work.workId, fork.branchId), 'its owner still reads it').toBe(true);
+  expect(sees(owner, work.workId, fork.branchId), 'the work’s owner still reads it').toBe(true);
+
+  // The trunk is a branch of the work like any other.
+  await owner.conn.reducers.hideBranch({ branchId: trunkId, hidden: true });
+  await settles(stranger, work.workId, trunkId, false, 'the trunk, hidden');
+  await owner.conn.reducers.hideBranch({ branchId: trunkId, hidden: false });
+  await owner.conn.reducers.hideBranch({ branchId: fork.branchId, hidden: false });
+  await settles(stranger, work.workId, fork.branchId, true, 'the fork, unhidden');
+  await settles(stranger, work.workId, trunkId, true, 'the trunk, unhidden');
+});
+
+test('purge deletes a hidden fork whole, and only that, once nothing grew from it', async () => {
+  const { work, trunkId, forker, fork } = await forkedLine();
+  const forkHead = fork.head ?? '';
+  const second = await append(forker, fork.branchId, forkHead, '{"n":"3, mine"}');
+  // A fork of the fork's second node: its first node's parent is the fork's first node.
+  const grower = await subscribed(connectSignedIn(issuer));
+  await forker.conn.reducers.shareBranch({ branchId: fork.branchId, visibility: { tag: 'Shared' } });
+  await waitFor(() => nodesOf(grower, fork.branchId).find((n) => n.nodeId === second), 'the fork, for the grower');
+  await grower.conn.reducers.fork({ nodeId: second, payloadJson: '{}' });
+  const grown = await forkOf(grower, work.workId);
+  await settles(owner, work.workId, grown.branchId, true, 'the second fork, for the work owner');
+  const trunkBefore = exactly(nodesOn(owner, trunkId));
+  const grownBefore = exactly(nodesOn(owner, grown.branchId));
+
+  const purge = (who: Caller, branchId: bigint) => refusalFrom(who.conn.reducers.purgeBranch({ branchId }));
+  expect(await purge(owner, fork.branchId), 'not hidden yet').toBe(PURGE_NOT_HIDDEN);
+  expect(await purge(owner, trunkId), 'the trunk').toBe(PURGE_TRUNK);
+  await owner.conn.reducers.hideBranch({ branchId: fork.branchId, hidden: true });
+  expect(await purge(forker, fork.branchId), 'its own owner').toBe(NOT_BRANCH_MODERATOR);
+  expect(await purge(owner, fork.branchId), 'a fork grew from it').toBe(PURGE_HAS_FORKS);
+  expect(nodesOn(owner, fork.branchId).map((n) => n.nodeId), 'nothing was deleted').toEqual(
+    [fork.forkNode, second].sort(),
+  );
+
+  // The branch that grew from it goes first, then the fork itself.
+  await owner.conn.reducers.hideBranch({ branchId: grown.branchId, hidden: true });
+  expect(await purge(owner, grown.branchId)).toBe('');
+  await settles(owner, work.workId, grown.branchId, false, 'the second fork, purged');
+  expect(await purge(owner, fork.branchId), 'the control').toBe('');
+  await settles(owner, work.workId, fork.branchId, false, 'the fork, purged');
+  await settles(forker, work.workId, fork.branchId, false, 'the fork, purged, for its owner');
+
+  expect(nodesOf(owner, fork.branchId), 'every node on it is gone').toEqual([]);
+  expect(nodesOf(forker, fork.branchId)).toEqual([]);
+  expect(nodesOf(owner, grown.branchId)).toEqual([]);
+  expect(grownBefore, 'the second fork had nodes to lose').not.toBe('[]');
+  expect(exactly(nodesOn(owner, trunkId)), 'the trunk is byte-identical').toBe(trunkBefore);
+  expect(await purge(owner, fork.branchId), 'gone means gone').toBe('That branch no longer exists.');
+});
