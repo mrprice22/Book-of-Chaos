@@ -216,6 +216,13 @@ stage "anonymous"     "client/e2e/anonymous.spec.ts" \
 stage "works"         "client/e2e/works.spec.ts" \
   "cd client && npm run --silent test:e2e -- --project=works"
 
+# The only check that a work's owner-only state (M18.3) reaches its owner and its
+# workers and nobody else: not a stranger who reads the work and owns state of its own,
+# not a worker of another work, not an anonymous caller, not a query narrowed to the
+# owner's work, and not a worker once revoked (M18.4, decision 0001).
+stage "owner-state"   "client/e2e/owner-state.spec.ts" \
+  "cd client && npm run --silent test:e2e -- --project=owner-state"
+
 # --- Verdict ----------------------------------------------------------------
 [ "$LIST_ONLY" = 1 ] && exit 0
 

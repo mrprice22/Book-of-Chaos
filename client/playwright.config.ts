@@ -47,6 +47,7 @@ export default defineConfig({
     { name: 'quiz-gate', testMatch: /quiz-gate\.spec\.ts$/ },
     { name: 'anonymous', testMatch: /anonymous\.spec\.ts$/ },
     { name: 'works', testMatch: /works\.spec\.ts$/ },
+    { name: 'owner-state', testMatch: /owner-state\.spec\.ts$/ },
   ],
 
   webServer: {

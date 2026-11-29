@@ -731,10 +731,17 @@ afterwards.
       `work_workers.worker`, both indexed, and `owner_state.work_id`. `purge_branch`
       takes a branch's chunks with its nodes. Live in `works`, where the raw-table
       refusals now name `node_documents` too, which M18.1 had missed
-- [ ] **M18.4** A live-database e2e test, in the style of `answer-key.spec.ts`, proving a
+- [x] **M18.4** A live-database e2e test, in the style of `answer-key.spec.ts`, proving a
       non-owner client cannot read the owner-only store. The stranger owns rows of their
       own, a revoke is seen to remove the worker's rows live, and a deliberately leaky
       view is watched turning it red, as `spikes/m14.1-owner-view/run.sh` did
+      `client/e2e/owner-state.spec.ts`, the gate's `owner-state` stage (20 stages now).
+      A stranger who reads the public work gets its document and none of its chunks,
+      while holding chunks of its own; so do a worker of another work and an anonymous
+      caller, and the secret text is in no table their clients hold. A `WHERE` narrowed
+      to the owner's work returns nothing, and a revoke empties the worker's open
+      subscription. Watched red with the view built on `readable_works`: exactly the
+      viewer, narrowing and revoke tests failed, and the structural three stayed green
 
 **Acceptance:** a viewer's subscription carries documents and never owner-only state, and the
 test that proves it went red first.
