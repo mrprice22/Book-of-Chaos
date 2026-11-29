@@ -6,6 +6,7 @@
 //!
 //! Domain reducers arrive in M2 and the unlock engine in M3.
 
+pub mod documents;
 pub mod rules;
 pub mod sanitize;
 pub mod signin;

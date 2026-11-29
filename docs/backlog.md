@@ -709,8 +709,13 @@ afterwards.
       reads a document as its node's branch is read, and `purge_branch` takes a
       branch's documents with its nodes. Live in `works`, and `anonymous` lists it
       among the worker reducers
-- [ ] **M18.2** A document's value at a node is the latest one along its ancestor path,
+- [x] **M18.2** A document's value at a node is the latest one along its ancestor path,
       computed in a pure function with tests (the same engine shape as `unlock.rs`)
+      `server/src/documents.rs`: `Timeline::ancestor_path`, `document_at` and
+      `documents_at`, over node ids and document ids only, since the core never reads a
+      body. Tested on a trunk with a fork: a fork sees the trunk as it stood where it
+      forked, and a sibling's or a later step's change never reaches a node. No reducer
+      calls it yet; the client's views (M20.5) are its first reader
 - [ ] **M18.3** The owner-only store M14.1 chose, holding each node's journal and the scene
       checkpoints, written only by an authorized worker. Per
       [0001](./decisions/0001-owner-only-reads.md): a private table, read only through a
