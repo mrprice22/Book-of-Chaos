@@ -1459,9 +1459,161 @@ pub fn can_reregister_schema(
     }
 }
 
+/// Decision 0003's cap on a document's `body_json` (M18.1).
+pub const DOCUMENT_MAX: usize = 256 * 1024;
+
+/// The refusal from `put_document` for a signed-in caller who neither owns the node's
+/// branch nor writes for its work.
+pub const NOT_DOCUMENT_WRITER: &str =
+    "Only the owner of this branch, or a worker its work authorized, can write its documents.";
+
+/// The refusal from `put_document` on a node that is not its branch's head. A document
+/// changes the value every later step sees (M18.2), so one written further back would
+/// rewrite history.
+pub const DOCUMENT_NOT_AT_HEAD: &str =
+    "This step is no longer the latest on its branch. Write documents at the latest step.";
+
+/// Pure: `put_document` (M18.1). Authorization first, as for `can_append_node`: the
+/// branch's owner, signed in, or a worker the work authorized. Then the body's size,
+/// then that the node is its branch's head, then that the schema id is registered on
+/// the work. The body is measured and never parsed.
+pub fn can_put_document(
+    signed_in: bool,
+    is_branch_owner: bool,
+    is_authorized_worker: bool,
+    is_head: bool,
+    schema_id: &str,
+    schema_registered: bool,
+    body_json: &str,
+) -> Result<(), String> {
+    if !(signed_in && is_branch_owner || is_authorized_worker) {
+        require_signed_in(signed_in)?;
+        return Err(NOT_DOCUMENT_WRITER.to_string());
+    }
+    if body_json.len() > DOCUMENT_MAX {
+        return Err(format!(
+            "A document can be at most {} KiB.",
+            DOCUMENT_MAX / 1024
+        ));
+    }
+    if !is_head {
+        return Err(DOCUMENT_NOT_AT_HEAD.to_string());
+    }
+    if !schema_registered {
+        return Err(format!(
+            "\"{schema_id}\" is not a schema registered on this work. Register it first."
+        ));
+    }
+    Ok(())
+}
+
+/// Pure: a second `put_document` for a node and schema id that already have one. A
+/// document is never changed once written, so only the same bytes again are accepted,
+/// which lets a worker retry a call whose answer it lost. Compared as bytes, because
+/// the core never parses a body.
+pub fn can_put_document_again(
+    schema_id: &str,
+    existing: &str,
+    proposed: &str,
+) -> Result<(), String> {
+    if existing == proposed {
+        Ok(())
+    } else {
+        Err(format!(
+            "This step already has a \"{schema_id}\" document, and a document is never changed. \
+             Write the new value at the next step."
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn who_may_write_a_document() {
+        let signed_out = Err(NOT_SIGNED_IN.to_string());
+        // (signed_in, branch owner, authorized worker) -> verdict
+        let cases = [
+            ((true, true, false), Ok(()), "the branch owner"),
+            ((false, false, true), Ok(()), "an authorized worker"),
+            ((true, false, true), Ok(()), "a worker that is signed in"),
+            (
+                (true, false, false),
+                Err(NOT_DOCUMENT_WRITER.to_string()),
+                "a signed-in stranger",
+            ),
+            (
+                (false, true, false),
+                signed_out.clone(),
+                "the branch owner, signed out",
+            ),
+            ((false, false, false), signed_out, "anyone else, signed out"),
+        ];
+        for ((signed_in, owner, worker), want, who) in cases {
+            assert_eq!(
+                can_put_document(signed_in, owner, worker, true, "demo.v1", true, "{}"),
+                want,
+                "{who}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_document_is_checked_in_order_authorization_size_head_schema() {
+        let big = "x".repeat(DOCUMENT_MAX + 1);
+        let at_cap = "x".repeat(DOCUMENT_MAX);
+        // A stranger learns nothing about the size, the head or the schema.
+        assert_eq!(
+            can_put_document(true, false, false, false, "nope", false, &big),
+            Err(NOT_DOCUMENT_WRITER.to_string())
+        );
+        // Size before head.
+        assert!(
+            can_put_document(true, true, false, false, "nope", false, &big)
+                .unwrap_err()
+                .contains("256 KiB")
+        );
+        // Head before schema.
+        assert_eq!(
+            can_put_document(true, true, false, false, "nope", false, "{}"),
+            Err(DOCUMENT_NOT_AT_HEAD.to_string())
+        );
+        assert!(
+            can_put_document(true, true, false, true, "nope", false, "{}")
+                .unwrap_err()
+                .contains("\"nope\" is not a schema registered")
+        );
+        // At the cap exactly is accepted, and the body is never parsed.
+        assert_eq!(
+            can_put_document(true, true, false, true, "demo.v1", true, &at_cap),
+            Ok(())
+        );
+        assert_eq!(
+            can_put_document(true, true, false, true, "demo.v1", true, "not json"),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_written_document_is_never_changed() {
+        assert_eq!(
+            can_put_document_again("s", r#"{"a":1}"#, r#"{"a":1}"#),
+            Ok(())
+        );
+        for (proposed, what) in [
+            (r#"{"a":2}"#, "a different value"),
+            (r#"{ "a": 1 }"#, "the same value, spelled differently"),
+            ("", "nothing"),
+        ] {
+            assert!(
+                can_put_document_again("s", r#"{"a":1}"#, proposed)
+                    .unwrap_err()
+                    .contains("never changed"),
+                "{what}"
+            );
+        }
+    }
 
     const GOOD_VIEW: &str = r#"{
         "version": 1,

@@ -515,6 +515,39 @@ pub struct Branch {
     pub created_at: Timestamp,
 }
 
+/// A typed document, stored on the node where it changes (M18.1). Its value at a
+/// later node is the latest one along that node's ancestor path (M18.2).
+///
+/// The core checks who writes it, its size, and that its `schema_id` is registered
+/// on the work, and never parses `body_json`. A document is written once: only at
+/// its branch's head, at most one per node and schema id, and never changed, so a
+/// node's documents are as fixed as the node. Purging a branch removes its documents
+/// with its nodes.
+///
+/// Private, behind `visible_node_documents`, which reads a document as its node's
+/// branch is read.
+#[spacetimedb::table(accessor = node_documents)]
+pub struct NodeDocument {
+    #[primary_key]
+    #[auto_inc]
+    pub document_id: u64,
+    /// Indexed so a node's documents are found without a scan.
+    #[index(btree)]
+    pub node_id: String,
+    pub work_id: u64,
+    /// The node's branch, kept here so the view and `purge_branch` reach a branch's
+    /// documents by index.
+    #[index(btree)]
+    pub branch_id: u64,
+    /// A schema registered on the work (`work_schemas`), such as `demo.sheet.v1`.
+    pub schema_id: String,
+    /// The integration's JSON, at most `rules::DOCUMENT_MAX` bytes. Never parsed here.
+    pub body_json: String,
+    /// The branch's owner or the worker that wrote it.
+    pub author: Identity,
+    pub created_at: Timestamp,
+}
+
 // ---------------------------------------------------------------------------
 // Lifecycle reducers
 // ---------------------------------------------------------------------------
@@ -906,6 +939,67 @@ pub fn append_node(
     Ok(())
 }
 
+/// Write a typed document on a node (M18.1): by the node's branch owner, signed in,
+/// or by a worker its work authorized, as for `append_node`. The node must be its
+/// branch's head, so a document never rewrites what an earlier step showed, and the
+/// schema id must be registered on the work. The body is size-checked and never
+/// parsed.
+///
+/// A node holds one document per schema id. Writing the same bytes again changes
+/// nothing, so a worker may retry; anything else is refused.
+#[spacetimedb::reducer]
+pub fn put_document(
+    ctx: &ReducerContext,
+    node_id: String,
+    schema_id: String,
+    body_json: String,
+) -> Result<(), String> {
+    // Authorization first: the branch's owner, signed in, or one of the work's workers.
+    let node = ctx
+        .db
+        .nodes()
+        .node_id()
+        .find(&node_id)
+        .ok_or_else(|| rules::NODE_GONE.to_string())?;
+    let branch = find_branch(ctx, node.branch_id)?;
+    let schema_registered = ctx
+        .db
+        .work_schemas()
+        .work_id()
+        .filter(node.work_id)
+        .any(|row| row.schema_id == schema_id);
+    rules::can_put_document(
+        caller_signed_in(ctx),
+        branch.owner == ctx.sender(),
+        is_authorized_worker(ctx, node.work_id, ctx.sender()),
+        branch.head.as_deref() == Some(node_id.as_str()),
+        &schema_id,
+        schema_registered,
+        &body_json,
+    )?;
+
+    let existing = ctx
+        .db
+        .node_documents()
+        .node_id()
+        .filter(&node_id)
+        .find(|doc| doc.schema_id == schema_id);
+    if let Some(doc) = existing {
+        return rules::can_put_document_again(&schema_id, &doc.body_json, &body_json);
+    }
+    ctx.db.node_documents().insert(NodeDocument {
+        document_id: 0, // assigned by #[auto_inc]
+        node_id,
+        work_id: node.work_id,
+        branch_id: node.branch_id,
+        schema_id,
+        body_json,
+        author: ctx.sender(),
+        created_at: ctx.timestamp,
+    });
+    Ok(())
+}
+
 /// Fork the timeline at a node (M17.4): a new human node, a sibling of `node_id`
 /// (its parent is that node's parent), on a new branch owned by the caller and
 /// private to them. Nothing on the branch it came from changes.
@@ -1038,6 +1132,7 @@ pub fn purge_branch(ctx: &ReducerContext, branch_id: u64) -> Result<(), String> 
     };
     rules::can_purge_branch(true, is_work_owner, target)?;
 
+    ctx.db.node_documents().branch_id().delete(branch_id);
     ctx.db.nodes().branch_id().delete(branch_id);
     ctx.db.branches().branch_id().delete(branch_id);
     Ok(())
@@ -2246,6 +2341,16 @@ fn visible_nodes(ctx: &ViewContext) -> Vec<Node> {
     readable_branches(ctx)
         .iter()
         .flat_map(|branch| ctx.db.nodes().branch_id().filter(branch.branch_id))
+        .collect()
+}
+
+/// The documents on every node this caller may read (M18.1): a document is read as
+/// its node's branch is, so it reaches exactly those who read the node.
+#[spacetimedb::view(accessor = visible_node_documents, public)]
+fn visible_node_documents(ctx: &ViewContext) -> Vec<NodeDocument> {
+    readable_branches(ctx)
+        .iter()
+        .flat_map(|branch| ctx.db.node_documents().branch_id().filter(branch.branch_id))
         .collect()
 }
 

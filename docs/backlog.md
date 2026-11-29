@@ -699,8 +699,16 @@ afterwards.
 
 ## M18 — Typed documents and owner-only state
 
-- [ ] **M18.1** `node_documents`: node, `schema_id`, `body_json`, with the size cap from
+- [x] **M18.1** `node_documents`: node, `schema_id`, `body_json`, with the size cap from
       M14.3 (256 KiB, [0003](./decisions/0003-size-limits.md)). The server checks ownership and size and never parses the body
+      `put_document` is written as `append_node` is: by the branch's owner, signed in, or
+      an authorized worker (`rules::can_put_document`). Two defaults were taken so a
+      document cannot rewrite history: it is written only at its branch's head, and
+      once per node and schema id (the same bytes again is a no-op, so a worker can
+      retry). Its `schema_id` must be registered on the work. `visible_node_documents`
+      reads a document as its node's branch is read, and `purge_branch` takes a
+      branch's documents with its nodes. Live in `works`, and `anonymous` lists it
+      among the worker reducers
 - [ ] **M18.2** A document's value at a node is the latest one along its ancestor path,
       computed in a pure function with tests (the same engine shape as `unlock.rs`)
 - [ ] **M18.3** The owner-only store M14.1 chose, holding each node's journal and the scene

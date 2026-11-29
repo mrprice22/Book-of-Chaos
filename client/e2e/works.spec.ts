@@ -510,6 +510,123 @@ test('a stranger cannot append, and reads a work’s nodes only if it can read t
 });
 
 // ---------------------------------------------------------------------------
+// Documents (M18.1): written once, at a branch's head, and read as the node is
+// ---------------------------------------------------------------------------
+
+/** The exact text of `rules::NOT_DOCUMENT_WRITER` and `rules::DOCUMENT_NOT_AT_HEAD`. */
+const NOT_DOCUMENT_WRITER = 'Only the owner of this branch, or a worker its work authorized, can write its documents.';
+const DOCUMENT_NOT_AT_HEAD = 'This step is no longer the latest on its branch. Write documents at the latest step.';
+const SHEET = 'demo.sheet.v1';
+
+function documentsOf(caller: Caller, nodeId: string) {
+  return [...caller.conn.db.visibleNodeDocuments.iter()].filter((d) => d.nodeId === nodeId);
+}
+
+async function registerSheet(work: Work) {
+  await owner.conn.reducers.registerSchema({
+    workId: work.workId,
+    schemaId: SHEET,
+    jsonSchema: SCHEMA,
+    viewManifest: undefined,
+  });
+}
+
+const put = (caller: Caller, nodeId: string, bodyJson: string, schemaId = SHEET) =>
+  refusalFrom(caller.conn.reducers.putDocument({ nodeId, schemaId, bodyJson }));
+
+test('a document is written once, at the head, and read by whoever reads its node', async () => {
+  const work = await makeWork(PUBLIC);
+  await registerSheet(work);
+  const { branchId } = await trunkOf(work);
+  const first = await append(owner, branchId, undefined, '{}');
+
+  expect(await put(owner, first, '{"tags":["new"]}')).toBe('');
+  const anon = await subscribed(connectAs());
+  for (const reader of [owner, anon]) {
+    const [doc] = await waitFor(() => {
+      const docs = documentsOf(reader, first);
+      return docs.length === 1 ? docs : undefined;
+    }, 'the document');
+    expect(doc?.schemaId).toBe(SHEET);
+    expect(doc?.bodyJson, 'the body is kept as written').toBe('{"tags":["new"]}');
+    expect(doc?.branchId).toBe(branchId);
+    expect(doc?.workId).toBe(work.workId);
+    expect(doc?.author.toHexString()).toBe(owner.identity.toHexString());
+  }
+
+  // The same bytes again change nothing, so a lost answer can be retried. Anything
+  // else is refused: a document is never changed.
+  expect(await put(owner, first, '{"tags":["new"]}'), 'a retry').toBe('');
+  expect(await put(owner, first, '{"tags":["changed"]}')).toContain('never changed');
+  expect(await put(owner, first, '{ "tags": ["new"] }'), 'the same value, spelled differently').toContain(
+    'never changed',
+  );
+  expect(await put(owner, first, '{}', 'demo.unregistered.v1')).toContain('is not a schema registered');
+  expect(await put(owner, first, 'x'.repeat(256 * 1024 + 1), 'demo.other.v1')).toContain('256 KiB');
+
+  // Once the branch moves on, the step behind its head is closed to new documents.
+  await owner.conn.reducers.registerSchema({
+    workId: work.workId,
+    schemaId: 'demo.other.v1',
+    jsonSchema: SCHEMA,
+    viewManifest: undefined,
+  });
+  const second = await append(owner, branchId, first, '{}');
+  expect(await put(owner, first, '{}', 'demo.other.v1'), 'behind the head').toBe(DOCUMENT_NOT_AT_HEAD);
+  expect(await put(owner, second, '{}', 'demo.other.v1'), 'the control, at the head').toBe('');
+  await waitFor(() => documentsOf(owner, second)[0], 'the second document');
+  expect(documentsOf(owner, first).map((d) => d.bodyJson), 'the first document is untouched').toEqual([
+    '{"tags":["new"]}',
+  ]);
+});
+
+test('a worker writes documents, a stranger cannot, and a revoked worker is refused at once', async () => {
+  const work = await makeWork(PUBLIC);
+  await registerSheet(work);
+  const { branchId } = await trunkOf(work);
+  const head = await append(owner, branchId, undefined, '{}');
+  const worker = await connectWorker();
+  const stranger = await subscribed(connectSignedIn(issuer));
+  const anon = await subscribed(connectAs());
+
+  expect(await put(worker, head, '{}'), 'a worker not yet authorized').toBe(NOT_SIGNED_IN);
+  expect(await put(anon, head, '{}')).toBe(NOT_SIGNED_IN);
+  expect(await put(stranger, head, '{}')).toBe(NOT_DOCUMENT_WRITER);
+  expect(await put(owner, '01ARYZ6S41TSV4RRFFQ69G5FAV', '{}'), 'a node that does not exist').toBe(NODE_GONE);
+  expect(documentsOf(owner, head)).toEqual([]);
+
+  await owner.conn.reducers.authorizeWorker({ workId: work.workId, worker: worker.identity });
+  expect(await put(worker, head, '{"by":"worker"}'), 'once authorized').toBe('');
+  const doc = await waitFor(() => documentsOf(stranger, head)[0], 'the worker’s document, for a stranger');
+  expect(doc.author.toHexString()).toBe(worker.identity.toHexString());
+
+  await owner.conn.reducers.revokeWorker({ workId: work.workId, worker: worker.identity });
+  const next = await append(owner, branchId, head, '{}');
+  expect(await put(worker, next, '{}'), 'its very next call').toBe(NOT_SIGNED_IN);
+});
+
+test('a document on a private fork reaches only those who read the fork', async () => {
+  const { work, c, forker, fork } = await forkedLine();
+  await registerSheet(work);
+  const forkHead = fork.head ?? '';
+  const stranger = await subscribed(connectSignedIn(issuer));
+
+  expect(await put(forker, c, '{}'), 'the trunk is not the forker’s').toBe(NOT_DOCUMENT_WRITER);
+  expect(await put(owner, forkHead, '{}'), 'nor is the fork the work owner’s').toBe(NOT_DOCUMENT_WRITER);
+  expect(await put(forker, forkHead, '{"tags":["mine"]}'), 'the control').toBe('');
+  expect(await put(owner, c, '{"tags":["trunk"]}')).toBe('');
+
+  await waitFor(() => documentsOf(forker, forkHead)[0], 'the fork’s document, for the forker');
+  await waitFor(() => documentsOf(owner, forkHead)[0], 'the fork’s document, for the work’s owner');
+  // Wait on the trunk's document first, so "not there" is a settled answer.
+  await waitFor(() => documentsOf(stranger, c)[0], 'the trunk’s document, for a stranger');
+  expect(documentsOf(stranger, forkHead)).toEqual([]);
+
+  await forker.conn.reducers.shareBranch({ branchId: fork.branchId, visibility: { tag: 'Shared' } });
+  await waitFor(() => documentsOf(stranger, forkHead)[0], 'the shared fork’s document, for a stranger');
+});
+
+// ---------------------------------------------------------------------------
 // Forks (M17.4): a new human node beside an existing one, on a branch of one's own
 // ---------------------------------------------------------------------------
 

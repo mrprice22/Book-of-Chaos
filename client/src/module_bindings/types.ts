@@ -128,6 +128,18 @@ export const Node = __t.object("Node", {
 });
 export type Node = __Infer<typeof Node>;
 
+export const NodeDocument = __t.object("NodeDocument", {
+  documentId: __t.u64(),
+  nodeId: __t.string(),
+  workId: __t.u64(),
+  branchId: __t.u64(),
+  schemaId: __t.string(),
+  bodyJson: __t.string(),
+  author: __t.identity(),
+  createdAt: __t.timestamp(),
+});
+export type NodeDocument = __Infer<typeof NodeDocument>;
+
 // The tagged union or sum type for the algebraic type `NodeRole`.
 export const NodeRole = __t.enum("NodeRole", {
   Human: __t.unit(),
