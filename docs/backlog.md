@@ -716,13 +716,21 @@ afterwards.
       body. Tested on a trunk with a fork: a fork sees the trunk as it stood where it
       forked, and a sibling's or a later step's change never reaches a node. No reducer
       calls it yet; the client's views (M20.5) are its first reader
-- [ ] **M18.3** The owner-only store M14.1 chose, holding each node's journal and the scene
+- [x] **M18.3** The owner-only store M14.1 chose, holding each node's journal and the scene
       checkpoints, written only by an authorized worker. Per
       [0001](./decisions/0001-owner-only-reads.md): a private table, read only through a
       `#[view(public)]` on `ViewContext` that returns the caller's works' rows plus those of
       works whose `work_workers` names the caller. Views reach rows only by index, so the
       owning column and `work_workers`' worker column are indexed. Journals and checkpoints
       are stored as ordered chunks of at most 256 KiB, split by the worker (0003)
+      `owner_state` (private) and `put_owner_state(node, kind, seq, body)`, kind being
+      `Journal` or `Checkpoint`, both per node. Only an authorized worker writes, not
+      even the work's owner (`rules::can_put_owner_state`). Chunks of a node and kind go
+      in order from 0 with no gaps, and are never changed (the same bytes again is a
+      no-op, for retries). `visible_owner_state` reaches rows through `works.owner` and
+      `work_workers.worker`, both indexed, and `owner_state.work_id`. `purge_branch`
+      takes a branch's chunks with its nodes. Live in `works`, where the raw-table
+      refusals now name `node_documents` too, which M18.1 had missed
 - [ ] **M18.4** A live-database e2e test, in the style of `answer-key.spec.ts`, proving a
       non-owner client cannot read the owner-only store. The stranger owns rows of their
       own, a revoke is seen to remove the worker's rows live, and a deliberately leaky

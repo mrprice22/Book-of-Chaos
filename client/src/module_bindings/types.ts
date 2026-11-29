@@ -147,6 +147,28 @@ export const NodeRole = __t.enum("NodeRole", {
 });
 export type NodeRole = __Infer<typeof NodeRole>;
 
+export const OwnerStateChunk = __t.object("OwnerStateChunk", {
+  chunkId: __t.u64(),
+  workId: __t.u64(),
+  nodeId: __t.string(),
+  branchId: __t.u64(),
+  get kind() {
+    return OwnerStateKind;
+  },
+  seq: __t.u32(),
+  body: __t.string(),
+  writtenBy: __t.identity(),
+  writtenAt: __t.timestamp(),
+});
+export type OwnerStateChunk = __Infer<typeof OwnerStateChunk>;
+
+// The tagged union or sum type for the algebraic type `OwnerStateKind`.
+export const OwnerStateKind = __t.enum("OwnerStateKind", {
+  Journal: __t.unit(),
+  Checkpoint: __t.unit(),
+});
+export type OwnerStateKind = __Infer<typeof OwnerStateKind>;
+
 export const QuestionVerdict = __t.object("QuestionVerdict", {
   questionId: __t.u64(),
   isCorrect: __t.bool(),

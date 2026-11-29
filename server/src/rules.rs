@@ -1526,9 +1526,146 @@ pub fn can_put_document_again(
     }
 }
 
+/// Decision 0003's cap on one chunk of owner-only state (M18.3). The worker splits a
+/// larger journal or checkpoint across chunks.
+pub const OWNER_CHUNK_MAX: usize = 256 * 1024;
+
+/// The refusal from `put_owner_state` for a signed-in caller who is not one of the
+/// work's workers. The work's owner included: owner-only state is the worker's backup
+/// of the work, read by the owner and written by the worker alone.
+pub const NOT_OWNER_STATE_WRITER: &str =
+    "Only a worker this work authorized can write its owner-only state.";
+
+/// Pure: `put_owner_state` (M18.3), for a chunk that is not yet stored. Authorization
+/// first: an authorized worker, and nobody else. Then the chunk's size, then its place:
+/// chunks are written in order, so `seq` must be the next one (`stored` is how many
+/// chunks of this kind the node already has), and a reader joining them never meets a
+/// gap.
+pub fn can_put_owner_state(
+    signed_in: bool,
+    is_authorized_worker: bool,
+    seq: u32,
+    stored: u32,
+    body: &str,
+) -> Result<(), String> {
+    if !is_authorized_worker {
+        require_signed_in(signed_in)?;
+        return Err(NOT_OWNER_STATE_WRITER.to_string());
+    }
+    if body.len() > OWNER_CHUNK_MAX {
+        return Err(format!(
+            "A chunk can be at most {} KiB. Split it across more chunks.",
+            OWNER_CHUNK_MAX / 1024
+        ));
+    }
+    if seq != stored {
+        return Err(format!(
+            "Chunks are written in order, and the next one for this step is {stored}."
+        ));
+    }
+    Ok(())
+}
+
+/// Pure: a second `put_owner_state` for a chunk already stored. As with a document, a
+/// chunk is never changed, and only the same bytes again are accepted, so a worker can
+/// retry. Authorization is the same as for a new chunk, and comes first.
+pub fn can_put_owner_state_again(
+    signed_in: bool,
+    is_authorized_worker: bool,
+    existing: &str,
+    proposed: &str,
+) -> Result<(), String> {
+    if !is_authorized_worker {
+        require_signed_in(signed_in)?;
+        return Err(NOT_OWNER_STATE_WRITER.to_string());
+    }
+    if existing == proposed {
+        Ok(())
+    } else {
+        Err("This chunk is already stored, and a chunk is never changed.".to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_authorized_worker_writes_owner_only_state() {
+        let ok: Result<(), String> = Ok(());
+        // (signed_in, authorized worker) -> verdict
+        let cases = [
+            ((false, true), ok.clone(), "an authorized worker"),
+            ((true, true), ok, "an authorized worker that is signed in"),
+            (
+                (true, false),
+                Err(NOT_OWNER_STATE_WRITER.to_string()),
+                "a signed-in caller who is not a worker, the work's owner included",
+            ),
+            (
+                (false, false),
+                Err(NOT_SIGNED_IN.to_string()),
+                "anyone else, signed out",
+            ),
+        ];
+        for ((signed_in, worker), want, who) in cases {
+            assert_eq!(
+                can_put_owner_state(signed_in, worker, 0, 0, "x"),
+                want,
+                "{who}"
+            );
+            assert_eq!(
+                can_put_owner_state_again(signed_in, worker, "x", "x"),
+                want,
+                "{who}, again"
+            );
+        }
+    }
+
+    #[test]
+    fn owner_only_chunks_are_checked_in_order_authorization_size_place() {
+        let big = "x".repeat(OWNER_CHUNK_MAX + 1);
+        let at_cap = "x".repeat(OWNER_CHUNK_MAX);
+        assert_eq!(
+            can_put_owner_state(true, false, 5, 0, &big),
+            Err(NOT_OWNER_STATE_WRITER.to_string()),
+            "a stranger learns nothing about the size or the place"
+        );
+        assert!(
+            can_put_owner_state(false, true, 5, 0, &big)
+                .unwrap_err()
+                .contains("256 KiB")
+        );
+        assert_eq!(can_put_owner_state(false, true, 0, 0, &at_cap), Ok(()));
+        // (seq, stored) -> accepted
+        for ((seq, stored), want, what) in [
+            ((0, 0), true, "the first chunk"),
+            ((3, 3), true, "the next chunk"),
+            ((1, 0), false, "a gap before the first"),
+            ((5, 3), false, "a gap later"),
+        ] {
+            let got = can_put_owner_state(false, true, seq, stored, "x");
+            if want {
+                assert_eq!(got, Ok(()), "{what}");
+            } else {
+                assert!(
+                    got.unwrap_err()
+                        .contains(&format!("next one for this step is {stored}")),
+                    "{what}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_stored_chunk_is_never_changed() {
+        assert_eq!(can_put_owner_state_again(false, true, "a", "a"), Ok(()));
+        assert!(
+            can_put_owner_state_again(false, true, "a", "b")
+                .unwrap_err()
+                .contains("never changed")
+        );
+    }
 
     #[test]
     fn who_may_write_a_document() {

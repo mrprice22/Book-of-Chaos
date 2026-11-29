@@ -439,6 +439,8 @@ function writingCalls(ids: Ids) {
     // Before `append_node`, so a worker writes at the head it was given.
     put_document: (r) =>
       r.putDocument({ nodeId: head ?? '01ARYZ6S41TSV4RRFFQ69G5FAV', schemaId: 'demo.v1', bodyJson: '{}' }),
+    put_owner_state: (r) =>
+      r.putOwnerState({ nodeId: head ?? '01ARYZ6S41TSV4RRFFQ69G5FAV', kind: { tag: 'Journal' }, seq: 0, body: '{}' }),
     append_node: (r) => r.appendNode({ branchId, parent: head, payloadJson: '{}' }),
     fork: (r) => r.fork({ nodeId: head ?? '01ARYZ6S41TSV4RRFFQ69G5FAV', payloadJson: '{}' }),
     share_branch: (r) => r.shareBranch({ branchId, visibility: { tag: 'Public' } }),
@@ -518,7 +520,7 @@ for (const [shape, connect] of notSignedIn) {
 }
 
 /** The reducers a work's authorized worker may call (M16.3). Every other one refuses it. */
-const WORKER_REDUCERS = ['register_schema', 'put_document', 'append_node'];
+const WORKER_REDUCERS = ['register_schema', 'put_document', 'put_owner_state', 'append_node'];
 
 test('an authorized worker calls only the worker reducers of the work that authorized it', async () => {
   // A worker's token is not signed in (decision 0005), so being authorized is the only

@@ -339,6 +339,10 @@ test('the work tables themselves cannot be subscribed to, only the views', async
   expect(await raw('SELECT * FROM branches')).toBe('refused');
   expect(await raw('SELECT * FROM visible_nodes'), 'the control').toBe('applied');
   expect(await raw('SELECT * FROM nodes')).toBe('refused');
+  expect(await raw('SELECT * FROM visible_node_documents'), 'the control').toBe('applied');
+  expect(await raw('SELECT * FROM node_documents')).toBe('refused');
+  expect(await raw('SELECT * FROM visible_owner_state'), 'the control').toBe('applied');
+  expect(await raw('SELECT * FROM owner_state')).toBe('refused');
 });
 
 // ---------------------------------------------------------------------------
@@ -624,6 +628,89 @@ test('a document on a private fork reaches only those who read the fork', async 
 
   await forker.conn.reducers.shareBranch({ branchId: fork.branchId, visibility: { tag: 'Shared' } });
   await waitFor(() => documentsOf(stranger, forkHead)[0], 'the shared fork’s document, for a stranger');
+});
+
+// ---------------------------------------------------------------------------
+// Owner-only state (M18.3): written by the work's worker, read by it and the owner
+// ---------------------------------------------------------------------------
+
+/** The exact text of `rules::NOT_OWNER_STATE_WRITER`. */
+const NOT_OWNER_STATE_WRITER = 'Only a worker this work authorized can write its owner-only state.';
+const JOURNAL = { tag: 'Journal' } as const;
+const CHECKPOINT = { tag: 'Checkpoint' } as const;
+
+function chunksOf(caller: Caller, workId: bigint) {
+  return [...caller.conn.db.visibleOwnerState.iter()]
+    .filter((c) => c.workId === workId)
+    .sort((a, b) => (a.kind.tag === b.kind.tag ? a.seq - b.seq : a.kind.tag < b.kind.tag ? -1 : 1));
+}
+
+const putChunk = (caller: Caller, nodeId: string, kind: typeof JOURNAL | typeof CHECKPOINT, seq: number, body: string) =>
+  refusalFrom(caller.conn.reducers.putOwnerState({ nodeId, kind, seq, body }));
+
+/** A public work with one node on its trunk, and a worker it authorized. */
+async function workWithWorker() {
+  const work = await makeWork(PUBLIC);
+  const { branchId } = await trunkOf(work);
+  const node = await append(owner, branchId, undefined, '{}');
+  const worker = await connectWorker();
+  await owner.conn.reducers.authorizeWorker({ workId: work.workId, worker: worker.identity });
+  await waitFor(() => workOf(worker, work.workId), 'the work, for its worker');
+  return { work, node, worker };
+}
+
+test('a worker stores owner-only state in ordered chunks, read by it and the work’s owner', async () => {
+  const { work, node, worker } = await workWithWorker();
+
+  expect(await putChunk(worker, node, JOURNAL, 0, 'journal, part one')).toBe('');
+  expect(await putChunk(worker, node, JOURNAL, 1, 'journal, part two')).toBe('');
+  expect(await putChunk(worker, node, CHECKPOINT, 0, 'a checkpoint')).toBe('');
+  for (const reader of [owner, worker]) {
+    const chunks = await waitFor(() => {
+      const c = chunksOf(reader, work.workId);
+      return c.length === 3 ? c : undefined;
+    }, 'three chunks');
+    expect(chunks.map((c) => [c.kind.tag, c.seq, c.body])).toEqual([
+      ['Checkpoint', 0, 'a checkpoint'],
+      ['Journal', 0, 'journal, part one'],
+      ['Journal', 1, 'journal, part two'],
+    ]);
+    for (const c of chunks) {
+      expect(c.nodeId).toBe(node);
+      expect(c.writtenBy.toHexString()).toBe(worker.identity.toHexString());
+    }
+  }
+
+  // A retry of the same bytes changes nothing. Anything else about a stored chunk,
+  // a gap, or an oversized chunk is refused.
+  expect(await putChunk(worker, node, JOURNAL, 1, 'journal, part two'), 'a retry').toBe('');
+  expect(await putChunk(worker, node, JOURNAL, 1, 'rewritten')).toContain('never changed');
+  expect(await putChunk(worker, node, JOURNAL, 3, 'a gap')).toContain('the next one for this step is 2');
+  expect(await putChunk(worker, node, JOURNAL, 2, 'x'.repeat(256 * 1024 + 1))).toContain('256 KiB');
+  expect(await putChunk(worker, '01ARYZ6S41TSV4RRFFQ69G5FAV', JOURNAL, 0, 'x')).toBe(NODE_GONE);
+  expect(chunksOf(owner, work.workId)).toHaveLength(3);
+});
+
+test('owner-only state is written by no one but the worker, and read by no one else', async () => {
+  const { work, node, worker } = await workWithWorker();
+  const stranger = await subscribed(connectSignedIn(issuer));
+  const anon = await subscribed(connectAs());
+
+  expect(await putChunk(owner, node, JOURNAL, 0, 'x'), 'not even the work’s owner').toBe(NOT_OWNER_STATE_WRITER);
+  expect(await putChunk(stranger, node, JOURNAL, 0, 'x')).toBe(NOT_OWNER_STATE_WRITER);
+  expect(await putChunk(anon, node, JOURNAL, 0, 'x')).toBe(NOT_SIGNED_IN);
+  expect(await putChunk(worker, node, JOURNAL, 0, 'the control')).toBe('');
+  await waitFor(() => chunksOf(owner, work.workId)[0], 'the chunk, for the owner');
+
+  // Both readers can read the work and its node, so an empty answer is the view's.
+  const { branchId } = await trunkOf(work);
+  for (const reader of [stranger, anon]) {
+    await waitFor(() => nodesOf(reader, branchId).find((n) => n.nodeId === node), 'the node');
+    expect(chunksOf(reader, work.workId)).toEqual([]);
+  }
+
+  await owner.conn.reducers.revokeWorker({ workId: work.workId, worker: worker.identity });
+  expect(await putChunk(worker, node, JOURNAL, 1, 'x'), 'its very next call').toBe(NOT_SIGNED_IN);
 });
 
 // ---------------------------------------------------------------------------

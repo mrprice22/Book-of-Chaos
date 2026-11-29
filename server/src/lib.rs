@@ -549,6 +549,48 @@ pub struct NodeDocument {
     pub created_at: Timestamp,
 }
 
+/// What a chunk of owner-only state belongs to (M18.3): a step's journal, or a
+/// checkpoint the worker can resume the work from.
+#[derive(SpacetimeType, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnerStateKind {
+    Journal,
+    Checkpoint,
+}
+
+/// Owner-only state (M18.3, decision 0001): the worker's backup of a work, a journal
+/// and checkpoints per node, which never reach a viewer.
+///
+/// **Private, and must stay so.** It is read only through `visible_owner_state`,
+/// which returns the rows of the caller's own works and of the works whose
+/// `work_workers` names the caller. A view reaches rows only by index, so `work_id`
+/// is indexed here, and `works.owner` and `work_workers.worker` are indexed there.
+///
+/// Written only by an authorized worker, as ordered chunks of at most
+/// `rules::OWNER_CHUNK_MAX` (decision 0003): the worker splits, the reader joins by
+/// `seq`. A chunk is never changed. Purging a branch removes its nodes' chunks.
+#[spacetimedb::table(accessor = owner_state)]
+pub struct OwnerStateChunk {
+    #[primary_key]
+    #[auto_inc]
+    pub chunk_id: u64,
+    /// The owning column: every read reaches a chunk through its work.
+    #[index(btree)]
+    pub work_id: u64,
+    /// Indexed so a node's chunks are found without a scan.
+    #[index(btree)]
+    pub node_id: String,
+    /// The node's branch, so `purge_branch` reaches its chunks by index.
+    #[index(btree)]
+    pub branch_id: u64,
+    pub kind: OwnerStateKind,
+    /// The chunk's place among its node's chunks of this kind, from 0, with no gaps.
+    pub seq: u32,
+    /// The worker's own text. The core stores it and never parses it.
+    pub body: String,
+    pub written_by: Identity,
+    pub written_at: Timestamp,
+}
+
 // ---------------------------------------------------------------------------
 // Lifecycle reducers
 // ---------------------------------------------------------------------------
@@ -1001,6 +1043,54 @@ pub fn put_document(
     Ok(())
 }
 
+/// Store one chunk of a node's owner-only state (M18.3): its journal, or a
+/// checkpoint. An authorized worker only, not even the work's owner. Chunks of a
+/// node and kind are written in order from 0, at most 256 KiB each, and never changed:
+/// the same bytes again change nothing, so a worker may retry.
+#[spacetimedb::reducer]
+pub fn put_owner_state(
+    ctx: &ReducerContext,
+    node_id: String,
+    kind: OwnerStateKind,
+    seq: u32,
+    body: String,
+) -> Result<(), String> {
+    // Authorization first: one of the work's workers, and nobody else.
+    let node = ctx
+        .db
+        .nodes()
+        .node_id()
+        .find(&node_id)
+        .ok_or_else(|| rules::NODE_GONE.to_string())?;
+    let signed_in = caller_signed_in(ctx);
+    let is_worker = is_authorized_worker(ctx, node.work_id, ctx.sender());
+    let chunks: Vec<OwnerStateChunk> = ctx
+        .db
+        .owner_state()
+        .node_id()
+        .filter(&node_id)
+        .filter(|chunk| chunk.kind == kind)
+        .collect();
+    if let Some(stored) = chunks.iter().find(|chunk| chunk.seq == seq) {
+        return rules::can_put_owner_state_again(signed_in, is_worker, &stored.body, &body);
+    }
+    let stored = u32::try_from(chunks.len()).unwrap_or(u32::MAX);
+    rules::can_put_owner_state(signed_in, is_worker, seq, stored, &body)?;
+
+    ctx.db.owner_state().insert(OwnerStateChunk {
+        chunk_id: 0, // assigned by #[auto_inc]
+        work_id: node.work_id,
+        node_id,
+        branch_id: node.branch_id,
+        kind,
+        seq,
+        body,
+        written_by: ctx.sender(),
+        written_at: ctx.timestamp,
+    });
+    Ok(())
+}
+
 /// Fork the timeline at a node (M17.4): a new human node, a sibling of `node_id`
 /// (its parent is that node's parent), on a new branch owned by the caller and
 /// private to them. Nothing on the branch it came from changes.
@@ -1133,6 +1223,7 @@ pub fn purge_branch(ctx: &ReducerContext, branch_id: u64) -> Result<(), String> 
     };
     rules::can_purge_branch(true, is_work_owner, target)?;
 
+    ctx.db.owner_state().branch_id().delete(branch_id);
     ctx.db.node_documents().branch_id().delete(branch_id);
     ctx.db.nodes().branch_id().delete(branch_id);
     ctx.db.branches().branch_id().delete(branch_id);
@@ -2342,6 +2433,34 @@ fn visible_nodes(ctx: &ViewContext) -> Vec<Node> {
     readable_branches(ctx)
         .iter()
         .flat_map(|branch| ctx.db.nodes().branch_id().filter(branch.branch_id))
+        .collect()
+}
+
+/// Owner-only state (M18.3, decision 0001): the chunks of every work the caller owns,
+/// and of every work that authorized the caller as a worker. Nobody else, whatever
+/// the work's or the branch's visibility. Reached through indexes only.
+#[spacetimedb::view(accessor = visible_owner_state, public)]
+fn visible_owner_state(ctx: &ViewContext) -> Vec<OwnerStateChunk> {
+    let me = ctx.sender();
+    let mut work_ids: Vec<u64> = ctx
+        .db
+        .works()
+        .owner()
+        .filter(me)
+        .map(|work| work.work_id)
+        .chain(
+            ctx.db
+                .work_workers()
+                .worker()
+                .filter(me)
+                .map(|row| row.work_id),
+        )
+        .collect();
+    work_ids.sort_unstable();
+    work_ids.dedup();
+    work_ids
+        .into_iter()
+        .flat_map(|work_id| ctx.db.owner_state().work_id().filter(work_id))
         .collect()
 }
 
