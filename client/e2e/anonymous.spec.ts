@@ -448,6 +448,7 @@ function writingCalls(ids: Ids) {
     claim_request: (r) => r.claimRequest({ requestId: 1n }),
     complete_request: (r) => r.completeRequest({ requestId: 1n }),
     release_request: (r) => r.releaseRequest({ requestId: 1n }),
+    heartbeat: (r) => r.heartbeat({}),
     share_branch: (r) => r.shareBranch({ branchId, visibility: { tag: 'Public' } }),
     hide_branch: (r) => r.hideBranch({ branchId, hidden: false }),
     purge_branch: (r) => r.purgeBranch({ branchId }),
@@ -525,7 +526,7 @@ for (const [shape, connect] of notSignedIn) {
 }
 
 /** The reducers a work's authorized worker may call (M16.3). Every other one refuses it. */
-const WORKER_REDUCERS = ['register_schema', 'put_document', 'put_owner_state', 'append_node'];
+const WORKER_REDUCERS = ['register_schema', 'put_document', 'put_owner_state', 'append_node', 'heartbeat'];
 
 test('an authorized worker calls only the worker reducers of the work that authorized it', async () => {
   // A worker's token is not signed in (decision 0005), so being authorized is the only

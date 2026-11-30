@@ -782,7 +782,17 @@ test that proves it went red first.
       only marks a request `Done`. No reducer yet turns a done fork request into the
       requester's branch, because a worker cannot make a branch someone else owns. That
       belongs to M21's request lifecycle
-- [ ] **M19.4** Worker online state (a heartbeat reducer), shown wherever a request waits
+- [x] **M19.4** Worker online state (a heartbeat reducer), shown wherever a request waits
+      `heartbeat()` is called by a worker of at least one work, and moves `work_presence`
+      forward for every work that authorized it. A worker calls over HTTP and holds no
+      connection (0005), so being online is time-based: online until 90 s after the
+      last beat, three missed beats at the expected 30 s (`rules::ONLINE_FOR_MICROS`).
+      The row names no worker. `visible_work_presence` shows it to whoever reads the
+      work. No screen shows a request yet, so "shown" is
+      `client/src/works/requestWait.ts`, a pure function with unit tests that M20.7's
+      composer will use: a queued request with no worker online is `waitingForWorker`.
+      Live in `works` (the acceptance line), and `anonymous` lists `heartbeat` among the
+      worker reducers
 
 **Acceptance:** an over-cap request is refused by the server, two workers racing for one
 request leave exactly one claim, and a request made while no worker is online shows as

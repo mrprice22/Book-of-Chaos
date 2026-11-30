@@ -46,6 +46,7 @@ import CreateChapterReducer from "./create_chapter_reducer";
 import CreateWorkReducer from "./create_work_reducer";
 import DeleteBlockReducer from "./delete_block_reducer";
 import ForkReducer from "./fork_reducer";
+import HeartbeatReducer from "./heartbeat_reducer";
 import HideBranchReducer from "./hide_branch_reducer";
 import PublishBookReducer from "./publish_book_reducer";
 import PurgeBranchReducer from "./purge_branch_reducer";
@@ -89,6 +90,7 @@ import VisibleQuizConfigRow from "./visible_quiz_config_table";
 import VisibleQuizOptionsRow from "./visible_quiz_options_table";
 import VisibleQuizQuestionsRow from "./visible_quiz_questions_table";
 import VisibleRequestsRow from "./visible_requests_table";
+import VisibleWorkPresenceRow from "./visible_work_presence_table";
 import VisibleWorkSchemasRow from "./visible_work_schemas_table";
 import VisibleWorkWorkersRow from "./visible_work_workers_table";
 import VisibleWorksRow from "./visible_works_table";
@@ -254,6 +256,13 @@ const tablesSchema = __schema({
     constraints: [
     ],
   }, VisibleRequestsRow),
+  visibleWorkPresence: __table({
+    name: 'visible_work_presence',
+    indexes: [
+    ],
+    constraints: [
+    ],
+  }, VisibleWorkPresenceRow),
   visibleWorkSchemas: __table({
     name: 'visible_work_schemas',
     indexes: [
@@ -291,6 +300,7 @@ const reducersSchema = __reducers(
   __reducerSchema("create_work", CreateWorkReducer),
   __reducerSchema("delete_block", DeleteBlockReducer),
   __reducerSchema("fork", ForkReducer),
+  __reducerSchema("heartbeat", HeartbeatReducer),
   __reducerSchema("hide_branch", HideBranchReducer),
   __reducerSchema("publish_book", PublishBookReducer),
   __reducerSchema("purge_branch", PurgeBranchReducer),
@@ -353,6 +363,8 @@ type __SchemaWithTableAccessorAliases = Omit<typeof tablesSchema.schemaType, "ta
     readonly "visible_quiz_questions": Omit<typeof tablesSchema.schemaType.tables["visibleQuizQuestions"], "accessorName"> & { readonly accessorName: "visible_quiz_questions" };
     /** @deprecated Use `visibleRequests` instead. This alias will be removed in the next major version. */
     readonly "visible_requests": Omit<typeof tablesSchema.schemaType.tables["visibleRequests"], "accessorName"> & { readonly accessorName: "visible_requests" };
+    /** @deprecated Use `visibleWorkPresence` instead. This alias will be removed in the next major version. */
+    readonly "visible_work_presence": Omit<typeof tablesSchema.schemaType.tables["visibleWorkPresence"], "accessorName"> & { readonly accessorName: "visible_work_presence" };
     /** @deprecated Use `visibleWorkSchemas` instead. This alias will be removed in the next major version. */
     readonly "visible_work_schemas": Omit<typeof tablesSchema.schemaType.tables["visibleWorkSchemas"], "accessorName"> & { readonly accessorName: "visible_work_schemas" };
     /** @deprecated Use `visibleWorkWorkers` instead. This alias will be removed in the next major version. */
@@ -393,6 +405,7 @@ const tableAccessorAliases = {
   "visible_quiz_options": "visibleQuizOptions",
   "visible_quiz_questions": "visibleQuizQuestions",
   "visible_requests": "visibleRequests",
+  "visible_work_presence": "visibleWorkPresence",
   "visible_work_schemas": "visibleWorkSchemas",
   "visible_work_workers": "visibleWorkWorkers",
   "visible_works": "visibleWorks",
@@ -448,6 +461,8 @@ export type DbView = __DbViewBase & {
   readonly "visible_quiz_questions": __DbViewBase["visibleQuizQuestions"];
   /** @deprecated Use `visibleRequests` instead. This alias will be removed in the next major version. */
   readonly "visible_requests": __DbViewBase["visibleRequests"];
+  /** @deprecated Use `visibleWorkPresence` instead. This alias will be removed in the next major version. */
+  readonly "visible_work_presence": __DbViewBase["visibleWorkPresence"];
   /** @deprecated Use `visibleWorkSchemas` instead. This alias will be removed in the next major version. */
   readonly "visible_work_schemas": __DbViewBase["visibleWorkSchemas"];
   /** @deprecated Use `visibleWorkWorkers` instead. This alias will be removed in the next major version. */
@@ -490,6 +505,8 @@ export type Tables = __TablesBase & {
   readonly "visible_quiz_questions": __TablesBase["visibleQuizQuestions"];
   /** @deprecated Use `visibleRequests` instead. This alias will be removed in the next major version. */
   readonly "visible_requests": __TablesBase["visibleRequests"];
+  /** @deprecated Use `visibleWorkPresence` instead. This alias will be removed in the next major version. */
+  readonly "visible_work_presence": __TablesBase["visibleWorkPresence"];
   /** @deprecated Use `visibleWorkSchemas` instead. This alias will be removed in the next major version. */
   readonly "visible_work_schemas": __TablesBase["visibleWorkSchemas"];
   /** @deprecated Use `visibleWorkWorkers` instead. This alias will be removed in the next major version. */

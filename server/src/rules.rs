@@ -1815,6 +1815,37 @@ pub fn claim_has_expired(claimed_at_now: Option<i64>, expiry_set_for: i64) -> bo
 /// timer, after M15.3's rule, so it reads like every other reducer to a reader.
 pub const NOT_THE_TIMER: &str = "Only the database's own timer releases a stale claim. A worker releases its own with release_request.";
 
+// ---------------------------------------------------------------------------
+// Worker presence (M19.4)
+// ---------------------------------------------------------------------------
+
+/// How often a worker is expected to call `heartbeat`, for the integration contract.
+/// A worker calls over HTTP and holds no connection (decision 0005), so being online
+/// can only be shown by calling, and a worker that stops is offline when it lapses.
+pub const HEARTBEAT_EVERY_SECS: i64 = 30;
+
+/// How long a worker reads as online after its last heartbeat: three missed beats.
+pub const ONLINE_FOR_MICROS: i64 = 3 * HEARTBEAT_EVERY_SECS * 1_000_000;
+
+/// The refusal from `heartbeat` for a caller no work has authorized.
+pub const NOT_A_WORKER: &str = "Only a worker that a work authorized can report itself online.";
+
+/// Pure: `heartbeat` (M19.4). The caller is a worker of at least one work, which is
+/// every work it reports itself online for. Anyone else goes through M15.3's rule
+/// first, as from every worker reducer.
+pub fn can_heartbeat(signed_in: bool, works_authorizing: usize) -> Result<(), String> {
+    if works_authorizing == 0 {
+        require_signed_in(signed_in)?;
+        return Err(NOT_A_WORKER.to_string());
+    }
+    Ok(())
+}
+
+/// Pure: until when a heartbeat made at `now` shows its works' worker online.
+pub fn online_until(now_micros: i64) -> i64 {
+    now_micros.saturating_add(ONLINE_FOR_MICROS)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4215,5 +4246,27 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn only_a_worker_of_some_work_reports_itself_online() {
+        assert_eq!(
+            can_heartbeat(false, 1),
+            Ok(()),
+            "a worker's token is not signed in"
+        );
+        assert_eq!(can_heartbeat(false, 3), Ok(()), "a worker of several works");
+        assert_eq!(
+            can_heartbeat(true, 0),
+            Err(NOT_A_WORKER.to_string()),
+            "a signed-in reader, a work's owner included"
+        );
+        assert_eq!(can_heartbeat(false, 0), Err(NOT_SIGNED_IN.to_string()));
+    }
+
+    #[test]
+    fn a_heartbeat_shows_its_worker_online_for_three_missed_beats() {
+        assert_eq!(online_until(1_000), 1_000 + 90 * 1_000_000);
+        assert_eq!(online_until(i64::MAX), i64::MAX, "no overflow");
     }
 }

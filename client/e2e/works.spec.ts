@@ -14,6 +14,8 @@
 import { test, expect } from '@playwright/test';
 import type { Work, WorkVisibility } from '../src/module_bindings/types';
 import type { MockIssuer } from './support/mockIssuer';
+import { Timestamp } from 'spacetimedb';
+import { requestWait } from '../src/works/requestWait';
 import { CLAIM_TIMEOUT_SECS } from './support/claimTimeout';
 import { connectAs, connectSignedIn, startTrustedIssuer, uniqueSub, type Caller } from './support/signIn';
 
@@ -346,6 +348,9 @@ test('the work tables themselves cannot be subscribed to, only the views', async
   expect(await raw('SELECT * FROM owner_state')).toBe('refused');
   expect(await raw('SELECT * FROM visible_requests'), 'the control').toBe('applied');
   expect(await raw('SELECT * FROM requests')).toBe('refused');
+  expect(await raw('SELECT * FROM claim_expiries')).toBe('refused');
+  expect(await raw('SELECT * FROM visible_work_presence'), 'the control').toBe('applied');
+  expect(await raw('SELECT * FROM work_presence')).toBe('refused');
 });
 
 // ---------------------------------------------------------------------------
@@ -1070,6 +1075,67 @@ test('a claim nobody finishes runs out, and the request goes back to the queue',
   expect(requestNow(owner, requestId)?.claimedBy).toBeUndefined();
   expect(await refusalFrom(slow.conn.reducers.completeRequest({ requestId })), 'too late').toBe(REQUEST_NOT_CLAIMED);
   expect(await refusalFrom(other.conn.reducers.claimRequest({ requestId })), 'free to claim again').toBe('');
+});
+
+// ---------------------------------------------------------------------------
+// Worker presence (M19.4). A worker's heartbeat shows its works' worker online, to
+// whoever reads the work, so a waiting request can say why it waits.
+// ---------------------------------------------------------------------------
+
+/** The exact text of `rules::NOT_A_WORKER`. */
+const NOT_A_WORKER = 'Only a worker that a work authorized can report itself online.';
+
+function presenceOf(caller: Caller, workId: bigint) {
+  return [...caller.conn.db.visibleWorkPresence.iter()].find((p) => p.workId === workId);
+}
+
+test('a request made while no worker is online shows as waiting, until a worker reports in', async () => {
+  const { work, trunkId, worker } = await queueWork();
+  await owner.conn.reducers.requestTurn({ branchId: trunkId, text: 'Anyone there?' });
+  const request = await waitFor(() => requestsOf(owner, work.workId)[0], 'the request');
+  expect(presenceOf(owner, work.workId), 'no worker has ever reported in').toBeUndefined();
+  expect(requestWait(request, presenceOf(owner, work.workId), Timestamp.now())).toBe('waitingForWorker');
+
+  expect(await refusalFrom(worker.conn.reducers.heartbeat({}))).toBe('');
+  const presence = await waitFor(() => presenceOf(owner, work.workId), 'the worker, online');
+  expect(requestWait(request, presence, Timestamp.now())).toBe('queued');
+  // Online for three missed beats, and no longer: the server's clock sets it.
+  const ahead = presence.onlineUntil.microsSinceUnixEpoch - Timestamp.now().microsSinceUnixEpoch;
+  expect(ahead).toBeGreaterThan(60_000_000n);
+  expect(ahead).toBeLessThanOrEqual(90_000_000n);
+
+  // Any reader of the work sees it, since any reader may wait on a request there.
+  const reader = await subscribed(connectSignedIn(issuer));
+  const seen = await waitFor(() => presenceOf(reader, work.workId), 'the presence, for a reader');
+  expect(seen.onlineUntil.microsSinceUnixEpoch).toBe(presence.onlineUntil.microsSinceUnixEpoch);
+  // A later beat moves it forward.
+  expect(await refusalFrom(worker.conn.reducers.heartbeat({}))).toBe('');
+  await waitFor(
+    () =>
+      (presenceOf(owner, work.workId)?.onlineUntil.microsSinceUnixEpoch ?? 0n) > presence.onlineUntil.microsSinceUnixEpoch
+        ? true
+        : undefined,
+    'the next beat',
+  );
+});
+
+test('only a worker reports itself online, and a private work’s presence reaches none but its readers', async () => {
+  const secretWork = await makeWork(PRIVATE);
+  const worker = await connectWorker();
+  expect(await refusalFrom(worker.conn.reducers.heartbeat({})), 'a worker of no work yet').toBe(NOT_SIGNED_IN);
+  await owner.conn.reducers.authorizeWorker({ workId: secretWork.workId, worker: worker.identity });
+  await waitFor(() => workOf(worker, secretWork.workId), 'the work, for its worker');
+  expect(await refusalFrom(worker.conn.reducers.heartbeat({})), 'the control').toBe('');
+  await waitFor(() => presenceOf(owner, secretWork.workId), 'the presence, for the owner');
+
+  expect(await refusalFrom(owner.conn.reducers.heartbeat({})), 'the work’s owner is no worker').toBe(NOT_A_WORKER);
+  const stranger = await subscribed(connectSignedIn(issuer));
+  expect(await refusalFrom(stranger.conn.reducers.heartbeat({}))).toBe(NOT_A_WORKER);
+  const anon = await subscribed(connectAs());
+  expect(await refusalFrom(anon.conn.reducers.heartbeat({}))).toBe(NOT_SIGNED_IN);
+  for (const who of [stranger, anon]) {
+    expect(presenceOf(who, secretWork.workId), 'a stranger to the private work').toBeUndefined();
+  }
 });
 
 // ---------------------------------------------------------------------------

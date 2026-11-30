@@ -648,6 +648,20 @@ pub struct WorkRequest {
     pub claimed_at: Option<Timestamp>,
 }
 
+/// Whether a work's worker is online (M19.4), so a waiting request can say why: one
+/// row per work, moved forward by `heartbeat` from any worker the work authorized.
+/// It names no worker. Readers learn only whether someone is answering, not who.
+///
+/// Private, behind `visible_work_presence`, which shows it to whoever reads the work.
+#[spacetimedb::table(accessor = work_presence)]
+pub struct WorkPresence {
+    #[primary_key]
+    pub work_id: u64,
+    /// The work reads as having a worker online until this time
+    /// (`rules::online_until`). Past it, the worker has stopped calling.
+    pub online_until: Timestamp,
+}
+
 /// A claim's expiry (M19.3): one row per claim, set by `claim_request` for when the
 /// claim runs out, at which point the database's timer calls `release_stale_claim`.
 /// It releases the request only if it is still held by the very claim this row was
@@ -1469,6 +1483,39 @@ fn claimed_request(ctx: &ReducerContext, request_id: u64) -> Result<WorkRequest,
         .map_or(rules::RequestState::Done, |r| request_state(r, me));
     rules::can_finish_request(caller_signed_in(ctx), is_worker, state)?;
     request.ok_or_else(|| rules::NOT_QUEUE_WORKER.to_string())
+}
+
+/// A worker reports itself online (M19.4), for every work that authorized it. It is
+/// expected every `rules::HEARTBEAT_EVERY_SECS`, and shows the work's worker online
+/// for `rules::ONLINE_FOR_MICROS` after.
+#[spacetimedb::reducer]
+pub fn heartbeat(ctx: &ReducerContext) -> Result<(), String> {
+    let mut work_ids: Vec<u64> = ctx
+        .db
+        .work_workers()
+        .worker()
+        .filter(ctx.sender())
+        .map(|row| row.work_id)
+        .collect();
+    work_ids.sort_unstable();
+    work_ids.dedup();
+    rules::can_heartbeat(caller_signed_in(ctx), work_ids.len())?;
+
+    let online_until = Timestamp::from_micros_since_unix_epoch(rules::online_until(
+        ctx.timestamp.to_micros_since_unix_epoch(),
+    ));
+    for work_id in work_ids {
+        let row = WorkPresence {
+            work_id,
+            online_until,
+        };
+        if ctx.db.work_presence().work_id().find(work_id).is_some() {
+            ctx.db.work_presence().work_id().update(row);
+        } else {
+            ctx.db.work_presence().insert(row);
+        }
+    }
+    Ok(())
 }
 
 /// Set who reads a branch (M17.5): `Private`, `Shared` with every signed-in reader of
@@ -2796,6 +2843,16 @@ fn visible_requests(ctx: &ViewContext) -> Vec<WorkRequest> {
     rows.sort_unstable_by_key(|request| request.request_id);
     rows.dedup_by_key(|request| request.request_id);
     rows
+}
+
+/// Whether each work this caller may read has a worker online (M19.4). Reached
+/// through indexes only.
+#[spacetimedb::view(accessor = visible_work_presence, public)]
+fn visible_work_presence(ctx: &ViewContext) -> Vec<WorkPresence> {
+    readable_works(ctx)
+        .iter()
+        .filter_map(|work| ctx.db.work_presence().work_id().find(work.work_id))
+        .collect()
 }
 
 /// The ids of the works this caller owns, and of those whose `work_workers` names

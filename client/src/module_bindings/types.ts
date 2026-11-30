@@ -310,6 +310,12 @@ export const Work = __t.object("Work", {
 });
 export type Work = __Infer<typeof Work>;
 
+export const WorkPresence = __t.object("WorkPresence", {
+  workId: __t.u64(),
+  onlineUntil: __t.timestamp(),
+});
+export type WorkPresence = __Infer<typeof WorkPresence>;
+
 export const WorkRequest = __t.object("WorkRequest", {
   requestId: __t.u64(),
   workId: __t.u64(),
