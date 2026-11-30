@@ -13,7 +13,9 @@ pub mod signin;
 pub mod ulid;
 pub mod unlock;
 
-use spacetimedb::{Identity, ReducerContext, SpacetimeType, Table, Timestamp, ViewContext};
+use spacetimedb::{
+    Identity, ReducerContext, ScheduleAt, SpacetimeType, Table, Timestamp, ViewContext,
+};
 
 // ---------------------------------------------------------------------------
 // Enums
@@ -644,6 +646,22 @@ pub struct WorkRequest {
     pub claimed_by: Option<Identity>,
     /// When it was claimed, so a stale claim can be released (M19.3).
     pub claimed_at: Option<Timestamp>,
+}
+
+/// A claim's expiry (M19.3): one row per claim, set by `claim_request` for when the
+/// claim runs out, at which point the database's timer calls `release_stale_claim`.
+/// It releases the request only if it is still held by the very claim this row was
+/// set for (`rules::claim_has_expired`), so completing, releasing or claiming again
+/// needs no row removed. Private, read by nothing but the timer.
+#[spacetimedb::table(accessor = claim_expiries, scheduled(release_stale_claim))]
+pub struct ClaimExpiry {
+    #[primary_key]
+    #[auto_inc]
+    pub scheduled_id: u64,
+    pub scheduled_at: ScheduleAt,
+    pub request_id: u64,
+    /// The `claimed_at` of the claim this expiry is for.
+    pub claimed_at: Timestamp,
 }
 
 // ---------------------------------------------------------------------------
@@ -1335,6 +1353,124 @@ pub fn request_fork(ctx: &ReducerContext, node_id: String, text: String) -> Resu
     Ok(())
 }
 
+/// Take a request off the queue (M19.3): an authorized worker of its work only. One
+/// claim stands at a time, so of two workers racing for a request exactly one holds
+/// it: reducers run one transaction at a time, and the second finds it claimed. The
+/// claim runs out after `rules::claim_timeout_micros`, unless completed or released.
+#[spacetimedb::reducer]
+pub fn claim_request(ctx: &ReducerContext, request_id: u64) -> Result<(), String> {
+    let me = ctx.sender();
+    let request = ctx.db.requests().request_id().find(request_id);
+    let is_worker = request
+        .as_ref()
+        .is_some_and(|r| is_authorized_worker(ctx, r.work_id, me));
+    let state = request
+        .as_ref()
+        .map_or(rules::RequestState::Done, |r| request_state(r, me));
+    rules::can_claim_request(caller_signed_in(ctx), is_worker, state)?;
+    let Some(request) = request else {
+        return Err(rules::NOT_QUEUE_WORKER.to_string());
+    };
+    if state != rules::RequestState::Queued {
+        // The caller's own claim, claimed again by a retry: it stands as it was.
+        return Ok(());
+    }
+
+    let claimed_at = ctx.timestamp;
+    let runs_out = Timestamp::from_micros_since_unix_epoch(
+        claimed_at.to_micros_since_unix_epoch() + rules::claim_timeout_micros(),
+    );
+    ctx.db.requests().request_id().update(WorkRequest {
+        status: RequestStatus::Claimed,
+        claimed_by: Some(me),
+        claimed_at: Some(claimed_at),
+        ..request
+    });
+    ctx.db.claim_expiries().insert(ClaimExpiry {
+        scheduled_id: 0, // assigned by #[auto_inc]
+        scheduled_at: runs_out.into(),
+        request_id,
+        claimed_at,
+    });
+    Ok(())
+}
+
+/// Mark a claimed request answered (M19.3): the worker holding the claim only. The
+/// claim's worker and time stay on the row, as the record of who answered it.
+#[spacetimedb::reducer]
+pub fn complete_request(ctx: &ReducerContext, request_id: u64) -> Result<(), String> {
+    let request = claimed_request(ctx, request_id)?;
+    ctx.db.requests().request_id().update(WorkRequest {
+        status: RequestStatus::Done,
+        ..request
+    });
+    Ok(())
+}
+
+/// Give a claimed request back to the queue (M19.3): the worker holding the claim only.
+#[spacetimedb::reducer]
+pub fn release_request(ctx: &ReducerContext, request_id: u64) -> Result<(), String> {
+    let request = claimed_request(ctx, request_id)?;
+    ctx.db.requests().request_id().update(WorkRequest {
+        status: RequestStatus::Queued,
+        claimed_by: None,
+        claimed_at: None,
+        ..request
+    });
+    Ok(())
+}
+
+/// The database's timer, when a claim runs out (M19.3): the request goes back to the
+/// queue if that claim still holds it. No client may call it.
+#[spacetimedb::reducer]
+pub fn release_stale_claim(ctx: &ReducerContext, expiry: ClaimExpiry) -> Result<(), String> {
+    if ctx.sender() != ctx.database_identity() {
+        rules::require_signed_in(caller_signed_in(ctx))?;
+        return Err(rules::NOT_THE_TIMER.to_string());
+    }
+    let Some(request) = ctx.db.requests().request_id().find(expiry.request_id) else {
+        return Ok(()); // purged with its branch since
+    };
+    let claimed_at = request.claimed_at.map(|t| t.to_micros_since_unix_epoch());
+    if request.status == RequestStatus::Claimed
+        && rules::claim_has_expired(claimed_at, expiry.claimed_at.to_micros_since_unix_epoch())
+    {
+        ctx.db.requests().request_id().update(WorkRequest {
+            status: RequestStatus::Queued,
+            claimed_by: None,
+            claimed_at: None,
+            ..request
+        });
+    }
+    Ok(())
+}
+
+/// Where a request stands, as `caller` sees it.
+fn request_state(request: &WorkRequest, caller: Identity) -> rules::RequestState {
+    match request.status {
+        RequestStatus::Queued => rules::RequestState::Queued,
+        RequestStatus::Claimed => rules::RequestState::Claimed {
+            by_caller: request.claimed_by == Some(caller),
+        },
+        RequestStatus::Done => rules::RequestState::Done,
+    }
+}
+
+/// Shared by `complete_request` and `release_request`: the request, if the caller is
+/// an authorized worker of its work holding its claim.
+fn claimed_request(ctx: &ReducerContext, request_id: u64) -> Result<WorkRequest, String> {
+    let me = ctx.sender();
+    let request = ctx.db.requests().request_id().find(request_id);
+    let is_worker = request
+        .as_ref()
+        .is_some_and(|r| is_authorized_worker(ctx, r.work_id, me));
+    let state = request
+        .as_ref()
+        .map_or(rules::RequestState::Done, |r| request_state(r, me));
+    rules::can_finish_request(caller_signed_in(ctx), is_worker, state)?;
+    request.ok_or_else(|| rules::NOT_QUEUE_WORKER.to_string())
+}
+
 /// Set who reads a branch (M17.5): `Private`, `Shared` with every signed-in reader of
 /// its work, or `Public` to anonymous readers too. The branch's owner only, on their
 /// own branch. A branch is never more visible than its work, and a hidden one stays
@@ -1447,18 +1583,16 @@ fn forks_today(ctx: &ReducerContext, work_id: u64) -> rules::ForksToday {
         .filter(ctx.sender())
         .filter(|b| b.work_id == work_id && recent(b))
         .count();
-    // A fork request still waiting is a fork to be (M19.2), so it counts against the
-    // same caps: queueing forks is no way round them. A done one is not counted
-    // here, because completing it is what makes its fork (M19.3), counted above.
+    // A fork request is a fork asked for (M19.2), so it counts against the same caps
+    // whatever its status: queueing forks is no way round them. Completing one makes
+    // no branch here (M19.3), so nothing is counted twice.
     let pending: Vec<WorkRequest> = ctx
         .db
         .requests()
         .work_id()
         .filter(work_id)
         .filter(|r| {
-            r.kind == RequestKind::Fork
-                && r.status != RequestStatus::Done
-                && r.requested_at.to_micros_since_unix_epoch() > since
+            r.kind == RequestKind::Fork && r.requested_at.to_micros_since_unix_epoch() > since
         })
         .collect();
     let pending_by_caller = pending

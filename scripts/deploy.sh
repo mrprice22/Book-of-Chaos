@@ -212,8 +212,19 @@ MOCK_ISSUER_CLIENT="http://127.0.0.1:3200|boc-e2e"
 SPACETIMEAUTH_CLIENT="https://auth.spacetimedb.com/oidc|client_0350We80wbokeNK7YI9r5X"
 TRUSTED_CLIENTS="${BOC_TRUSTED_CLIENTS:-$MOCK_ISSUER_CLIENT;$SPACETIMEAUTH_CLIENT}"
 
+# How long a worker's claim on a request lasts (server/src/rules.rs). Unset, the
+# module's own default holds. The e2e stages set a short one, so a test can watch a
+# stale claim be released. It is passed inline because `dev.sh run` does not carry
+# the caller's environment into the container.
+CLAIM_TIMEOUT_ENV=""
+case "${BOC_CLAIM_TIMEOUT_SECS:-}" in
+  "") ;;
+  *[!0-9]*) die "BOC_CLAIM_TIMEOUT_SECS must be a whole number of seconds" ;;
+  *) CLAIM_TIMEOUT_ENV="BOC_CLAIM_TIMEOUT_SECS=$BOC_CLAIM_TIMEOUT_SECS" ;;
+esac
+
 log "publishing module as $DB_NAME"
-run "cd server && BOC_TRUSTED_CLIENTS='$TRUSTED_CLIENTS' spacetime publish $PUBLISH_FLAGS $DB_NAME"
+run "cd server && BOC_TRUSTED_CLIENTS='$TRUSTED_CLIENTS' $CLAIM_TIMEOUT_ENV spacetime publish $PUBLISH_FLAGS $DB_NAME"
 
 # Bindings are committed, but a schema change with stale bindings produces a client
 # that type-checks against a module that no longer exists. Regenerating here keeps

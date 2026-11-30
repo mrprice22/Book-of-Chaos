@@ -765,13 +765,23 @@ test that proves it went red first.
       branch or while the caller's last turn there still waits.
       `request_fork(node, text)`: held to everything `fork` is
       (`rules::check_fork_policy`, shared). A fork request still waiting counts against
-      the caps, for `fork` too, so queueing is no way round them. A done one is not
-      counted, so M19.3 must make its fork when it completes. The per-user rate limit is
+      the caps, for `fork` too, so queueing is no way round them. M19.3 made that "whatever
+      its status": completing a request makes no branch. The per-user rate limit is
       the core's own: 60 requests an hour across every work, binding the work's owner
       too (`rules::REQUEST_RATE_MAX`). Live in `works`, and `anonymous` lists both
-- [ ] **M19.3** `claim_request`, `complete_request` and `release_request` for authorized
+- [x] **M19.3** `claim_request`, `complete_request` and `release_request` for authorized
       workers only. A claim cannot be taken twice, and a stale claim is released after a
       timeout
+      Reducers run one transaction at a time, so of two racing workers the second finds
+      the request claimed (`REQUEST_TAKEN`); a retry by the holder is a no-op. Each claim
+      schedules its own expiry in `claim_expiries`. `release_stale_claim`, on the
+      database's timer, re-queues the request only if that same claim still holds it,
+      and refuses every client. The timeout is 10 minutes, fixed at build time by
+      `BOC_CLAIM_TIMEOUT_SECS`. The gate's e2e stack sets 20 s
+      (`e2e/support/claimTimeout.ts`), and `works` watches a claim run out. Completing
+      only marks a request `Done`. No reducer yet turns a done fork request into the
+      requester's branch, because a worker cannot make a branch someone else owns. That
+      belongs to M21's request lifecycle
 - [ ] **M19.4** Worker online state (a heartbeat reducer), shown wherever a request waits
 
 **Acceptance:** an over-cap request is refused by the server, two workers racing for one
@@ -982,3 +992,7 @@ them.** The three v0.1 entries that used to live here became M9.
   testing runbook (a private window, no account) will find no book. Fixing it means a new
   demo book made by a signed-in seed (`BOC_SEED_TOKEN`). The seed finds the old one by
   title, so the old one must be renamed or removed first, and no reducer does either.
+- **Release a revoked worker's claims at once** (found by M19.3). Today a request claimed
+  by a worker that is then revoked stays `Claimed` until its claim runs out, up to ten
+  minutes, because nothing but the timer and the holder ends a claim. `revoke_worker`
+  could re-queue that worker's claims on the work in the same transaction.

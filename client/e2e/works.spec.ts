@@ -14,6 +14,7 @@
 import { test, expect } from '@playwright/test';
 import type { Work, WorkVisibility } from '../src/module_bindings/types';
 import type { MockIssuer } from './support/mockIssuer';
+import { CLAIM_TIMEOUT_SECS } from './support/claimTimeout';
 import { connectAs, connectSignedIn, startTrustedIssuer, uniqueSub, type Caller } from './support/signIn';
 
 /** The exact text of `rules::NOT_WORK_OWNER`, the same for every work reducer by design. */
@@ -952,6 +953,123 @@ test('an over-cap fork request is refused by the server, and a waiting one count
   const secretWork = await makeWork(PRIVATE, OPEN());
   const secret = await append(owner, (await trunkOf(secretWork)).branchId, undefined, '{}');
   expect(await ask(stranger, secret), 'a private work’s node').toBe(NODE_GONE);
+});
+
+// ---------------------------------------------------------------------------
+// Claiming requests (M19.3). Only an authorized worker claims, one claim stands at
+// a time, and a claim nobody finishes runs out on the database's own timer.
+// ---------------------------------------------------------------------------
+
+/** The exact text of the claiming refusals in `rules.rs`. */
+const NOT_QUEUE_WORKER = 'Only a worker this work authorized can take its requests.';
+const REQUEST_DONE = 'This request has already been answered.';
+const REQUEST_TAKEN = 'Another worker has already claimed this request.';
+const REQUEST_NOT_CLAIMED = 'Claim this request first. If you had claimed it, your claim ran out.';
+
+/** A queued turn request on a work with two authorized workers, made by its owner. */
+async function queuedTurn() {
+  const queue = await queueWork();
+  const second = await connectWorker();
+  await owner.conn.reducers.authorizeWorker({ workId: queue.work.workId, worker: second.identity });
+  await waitFor(() => workOf(second, queue.work.workId), 'the work, for the second worker');
+  await owner.conn.reducers.requestTurn({ branchId: queue.trunkId, text: 'Go on.' });
+  const request = await waitFor(() => requestsOf(owner, queue.work.workId)[0], 'the request');
+  for (const worker of [queue.worker, second]) {
+    await waitFor(() => requestsOf(worker, queue.work.workId)[0], 'the request, for a worker');
+  }
+  return { ...queue, workers: [queue.worker, second] as const, requestId: request.requestId };
+}
+
+function requestNow(caller: Caller, requestId: bigint) {
+  return [...caller.conn.db.visibleRequests.iter()].find((r) => r.requestId === requestId);
+}
+
+test('two workers racing for one request leave exactly one claim', async () => {
+  const { workers, requestId } = await queuedTurn();
+  const outcomes = await Promise.all(
+    workers.map((w) => refusalFrom(w.conn.reducers.claimRequest({ requestId }))),
+  );
+  expect([...outcomes].sort(), 'one claim, one refusal').toEqual(['', REQUEST_TAKEN]);
+  const winner = outcomes[0] === '' ? workers[0] : workers[1];
+  const loser = winner === workers[0] ? workers[1] : workers[0];
+
+  await waitFor(() => (requestNow(owner, requestId)?.status.tag === 'Claimed' ? true : undefined), 'the claim');
+  const claimed = requestNow(owner, requestId);
+  expect(claimed?.claimedBy?.toHexString(), 'held by the winner').toBe(winner.identity.toHexString());
+  expect(claimed?.claimedAt, 'and stamped').toBeDefined();
+  expect(await refusalFrom(winner.conn.reducers.claimRequest({ requestId })), 'a retry by the winner').toBe('');
+  expect(exactly([requestNow(owner, requestId)?.claimedAt]), 'the claim stands as it was').toBe(
+    exactly([claimed?.claimedAt]),
+  );
+
+  // Only the claim's holder finishes it.
+  expect(await refusalFrom(loser.conn.reducers.completeRequest({ requestId }))).toBe(REQUEST_TAKEN);
+  expect(await refusalFrom(loser.conn.reducers.releaseRequest({ requestId }))).toBe(REQUEST_TAKEN);
+  expect(await refusalFrom(winner.conn.reducers.completeRequest({ requestId })), 'the control').toBe('');
+  await waitFor(() => (requestNow(owner, requestId)?.status.tag === 'Done' ? true : undefined), 'the request, done');
+  expect(requestNow(owner, requestId)?.claimedBy?.toHexString(), 'the record of who answered').toBe(
+    winner.identity.toHexString(),
+  );
+  for (const w of workers) {
+    expect(await refusalFrom(w.conn.reducers.claimRequest({ requestId }))).toBe(REQUEST_DONE);
+  }
+});
+
+test('only an authorized worker claims, and a released claim goes back to the queue', async () => {
+  const { work, workers, requestId } = await queuedTurn();
+  const [worker] = workers;
+  const stranger = await subscribed(connectSignedIn(issuer));
+  const anon = await subscribed(connectAs());
+  const otherWorker = await connectWorker();
+  for (const [who, caller, want] of [
+    ['the work’s owner', owner, NOT_QUEUE_WORKER],
+    ['a signed-in stranger', stranger, NOT_QUEUE_WORKER],
+    ['an anonymous caller', anon, NOT_SIGNED_IN],
+    ['a worker of no work', otherWorker, NOT_SIGNED_IN],
+  ] as const) {
+    expect(await refusalFrom(caller.conn.reducers.claimRequest({ requestId })), who).toBe(want);
+  }
+  expect(
+    await refusalFrom(owner.conn.reducers.claimRequest({ requestId: 987_654_321n })),
+    'a request that never existed reads the same',
+  ).toBe(NOT_QUEUE_WORKER);
+  expect(await refusalFrom(worker.conn.reducers.releaseRequest({ requestId })), 'nothing to release').toBe(
+    REQUEST_NOT_CLAIMED,
+  );
+
+  expect(await refusalFrom(worker.conn.reducers.claimRequest({ requestId })), 'the control').toBe('');
+  await waitFor(() => (requestNow(owner, requestId)?.status.tag === 'Claimed' ? true : undefined), 'the claim');
+  expect(await refusalFrom(worker.conn.reducers.releaseRequest({ requestId }))).toBe('');
+  await waitFor(() => (requestNow(owner, requestId)?.status.tag === 'Queued' ? true : undefined), 'back in the queue');
+  const released = requestNow(owner, requestId);
+  expect(released?.claimedBy).toBeUndefined();
+  expect(released?.claimedAt).toBeUndefined();
+
+  // A revoked worker is refused from its very next call.
+  await owner.conn.reducers.revokeWorker({ workId: work.workId, worker: worker.identity });
+  await waitFor(() => (requestNow(worker, requestId) === undefined ? true : undefined), 'the queue, gone from the revoked worker');
+  expect(await refusalFrom(worker.conn.reducers.claimRequest({ requestId }))).toBe(NOT_SIGNED_IN);
+});
+
+test('a claim nobody finishes runs out, and the request goes back to the queue', async () => {
+  test.setTimeout(CLAIM_TIMEOUT_SECS * 1000 + 60_000);
+  const { workers, requestId } = await queuedTurn();
+  const [slow, other] = workers;
+  expect(await refusalFrom(slow.conn.reducers.claimRequest({ requestId }))).toBe('');
+  await waitFor(() => (requestNow(owner, requestId)?.status.tag === 'Claimed' ? true : undefined), 'the claim');
+  expect(await refusalFrom(other.conn.reducers.claimRequest({ requestId })), 'held, before it runs out').toBe(
+    REQUEST_TAKEN,
+  );
+
+  // Released by the timer, with no call from anyone: watched on an open subscription.
+  const deadline = Date.now() + CLAIM_TIMEOUT_SECS * 1000 + 30_000;
+  while (requestNow(owner, requestId)?.status.tag !== 'Queued') {
+    if (Date.now() > deadline) throw new Error('the stale claim was never released');
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  expect(requestNow(owner, requestId)?.claimedBy).toBeUndefined();
+  expect(await refusalFrom(slow.conn.reducers.completeRequest({ requestId })), 'too late').toBe(REQUEST_NOT_CLAIMED);
+  expect(await refusalFrom(other.conn.reducers.claimRequest({ requestId })), 'free to claim again').toBe('');
 });
 
 // ---------------------------------------------------------------------------

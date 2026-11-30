@@ -36,8 +36,10 @@ import {
 // Import all reducer arg schemas
 import AppendNodeReducer from "./append_node_reducer";
 import AuthorizeWorkerReducer from "./authorize_worker_reducer";
+import ClaimRequestReducer from "./claim_request_reducer";
 import ClaimUsernameReducer from "./claim_username_reducer";
 import CompleteBlockReducer from "./complete_block_reducer";
+import CompleteRequestReducer from "./complete_request_reducer";
 import CreateBlockReducer from "./create_block_reducer";
 import CreateBookReducer from "./create_book_reducer";
 import CreateChapterReducer from "./create_chapter_reducer";
@@ -50,6 +52,7 @@ import PurgeBranchReducer from "./purge_branch_reducer";
 import PutDocumentReducer from "./put_document_reducer";
 import PutOwnerStateReducer from "./put_owner_state_reducer";
 import RegisterSchemaReducer from "./register_schema_reducer";
+import ReleaseRequestReducer from "./release_request_reducer";
 import ReorderChaptersReducer from "./reorder_chapters_reducer";
 import RequestForkReducer from "./request_fork_reducer";
 import RequestTurnReducer from "./request_turn_reducer";
@@ -278,8 +281,10 @@ const tablesSchema = __schema({
 const reducersSchema = __reducers(
   __reducerSchema("append_node", AppendNodeReducer),
   __reducerSchema("authorize_worker", AuthorizeWorkerReducer),
+  __reducerSchema("claim_request", ClaimRequestReducer),
   __reducerSchema("claim_username", ClaimUsernameReducer),
   __reducerSchema("complete_block", CompleteBlockReducer),
+  __reducerSchema("complete_request", CompleteRequestReducer),
   __reducerSchema("create_block", CreateBlockReducer),
   __reducerSchema("create_book", CreateBookReducer),
   __reducerSchema("create_chapter", CreateChapterReducer),
@@ -292,6 +297,7 @@ const reducersSchema = __reducers(
   __reducerSchema("put_document", PutDocumentReducer),
   __reducerSchema("put_owner_state", PutOwnerStateReducer),
   __reducerSchema("register_schema", RegisterSchemaReducer),
+  __reducerSchema("release_request", ReleaseRequestReducer),
   __reducerSchema("reorder_chapters", ReorderChaptersReducer),
   __reducerSchema("request_fork", RequestForkReducer),
   __reducerSchema("request_turn", RequestTurnReducer),

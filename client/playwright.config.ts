@@ -1,4 +1,5 @@
 import { defineConfig, devices } from '@playwright/test';
+import { CLAIM_TIMEOUT_SECS } from './e2e/support/claimTimeout';
 
 const PORT = Number(process.env.CLIENT_PORT ?? 5173);
 const BASE_URL = `http://localhost:${PORT}`;
@@ -52,6 +53,9 @@ export default defineConfig({
 
   webServer: {
     command: '../scripts/deploy.sh local',
+    // A worker's claim on a request runs out after this long (M19.3), instead of the
+    // hosted build's ten minutes, so `works` can watch a stale claim be released.
+    env: { BOC_CLAIM_TIMEOUT_SECS: String(CLAIM_TIMEOUT_SECS) },
     url: BASE_URL,
     reuseExistingServer: !process.env.CI,
     // Cold start is a wasm build plus a module publish plus the seed.

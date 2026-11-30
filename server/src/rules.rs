@@ -1712,6 +1712,109 @@ pub fn can_request_fork(
     check_request_text(text)
 }
 
+// ---------------------------------------------------------------------------
+// Claiming requests (M19.3)
+// ---------------------------------------------------------------------------
+
+/// How long a claim lasts before it is released, in seconds, when the build sets
+/// nothing: long enough for a worker on its owner's machine to answer, short enough
+/// that a worker that died does not hold a request for long.
+pub const CLAIM_TIMEOUT_SECS_DEFAULT: i64 = 10 * 60;
+
+/// How long a claim lasts, fixed when the module is built. `BOC_CLAIM_TIMEOUT_SECS`
+/// sets it, and the hosted build sets nothing. The gate's e2e stack sets a short one
+/// (`client/playwright.config.ts`), so a test can watch a stale claim be released.
+pub fn claim_timeout_micros() -> i64 {
+    claim_timeout_secs(option_env!("BOC_CLAIM_TIMEOUT_SECS")) * 1_000_000
+}
+
+/// Pure: the timeout a build setting asks for. A setting that is not a positive
+/// whole number of seconds reads as unset, rather than as a claim that never lasts.
+fn claim_timeout_secs(setting: Option<&str>) -> i64 {
+    setting
+        .and_then(|secs| secs.trim().parse::<i64>().ok())
+        .filter(|secs| *secs > 0)
+        .unwrap_or(CLAIM_TIMEOUT_SECS_DEFAULT)
+}
+
+/// Where a request stands, as seen by the worker calling (the reducer maps
+/// `RequestStatus` and `claimed_by` onto it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestState {
+    Queued,
+    Claimed { by_caller: bool },
+    Done,
+}
+
+/// The refusal from the claiming reducers for anyone but an authorized worker of the
+/// request's work, and for a request that does not exist, so a refusal never
+/// confirms that someone else's request is there.
+pub const NOT_QUEUE_WORKER: &str = "Only a worker this work authorized can take its requests.";
+
+/// The refusal from the claiming reducers for a request already answered.
+pub const REQUEST_DONE: &str = "This request has already been answered.";
+
+/// The refusal for a request another worker holds the claim on.
+pub const REQUEST_TAKEN: &str = "Another worker has already claimed this request.";
+
+/// The refusal from `complete_request` and `release_request` for a request nobody
+/// holds: never claimed, released, or claimed until the claim ran out.
+pub const REQUEST_NOT_CLAIMED: &str =
+    "Claim this request first. If you had claimed it, your claim ran out.";
+
+/// Pure: only an authorized worker of the request's work. Anyone else goes through
+/// M15.3's rule first, as from every worker reducer.
+fn require_queue_worker(signed_in: bool, is_worker: bool) -> Result<(), String> {
+    if !is_worker {
+        require_signed_in(signed_in)?;
+        return Err(NOT_QUEUE_WORKER.to_string());
+    }
+    Ok(())
+}
+
+/// Pure: `claim_request` (M19.3). Authorization first, then the request's state: a
+/// queued request can be claimed, and one claim stands at a time. The claim the
+/// caller already holds is claimed again as a no-op, so a worker can retry.
+pub fn can_claim_request(
+    signed_in: bool,
+    is_worker: bool,
+    state: RequestState,
+) -> Result<(), String> {
+    require_queue_worker(signed_in, is_worker)?;
+    match state {
+        RequestState::Queued | RequestState::Claimed { by_caller: true } => Ok(()),
+        RequestState::Claimed { by_caller: false } => Err(REQUEST_TAKEN.to_string()),
+        RequestState::Done => Err(REQUEST_DONE.to_string()),
+    }
+}
+
+/// Pure: `complete_request` and `release_request` (M19.3), which only the worker
+/// holding the claim may call.
+pub fn can_finish_request(
+    signed_in: bool,
+    is_worker: bool,
+    state: RequestState,
+) -> Result<(), String> {
+    require_queue_worker(signed_in, is_worker)?;
+    match state {
+        RequestState::Claimed { by_caller: true } => Ok(()),
+        RequestState::Claimed { by_caller: false } => Err(REQUEST_TAKEN.to_string()),
+        RequestState::Queued => Err(REQUEST_NOT_CLAIMED.to_string()),
+        RequestState::Done => Err(REQUEST_DONE.to_string()),
+    }
+}
+
+/// Pure: does a claim's expiry still apply? Only to the claim it was set for. A
+/// request completed, released, or claimed again since has a different `claimed_at`
+/// (or none), and its old expiry passes over it.
+pub fn claim_has_expired(claimed_at_now: Option<i64>, expiry_set_for: i64) -> bool {
+    claimed_at_now == Some(expiry_set_for)
+}
+
+/// The refusal from `release_stale_claim` for any caller but the database's own
+/// timer, after M15.3's rule, so it reads like every other reducer to a reader.
+pub const NOT_THE_TIMER: &str = "Only the database's own timer releases a stale claim. A worker releases its own with release_request.";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4033,5 +4136,84 @@ mod tests {
         assert_eq!(fork(true, true, &off, at_rate, ""), FORKS_OFF);
         assert!(fork(true, true, &open, at_rate, "").contains("in the last hour"));
         assert_eq!(fork(true, true, &open, 0, ""), "Write something to send.");
+    }
+
+    #[test]
+    fn only_an_authorized_worker_claims_and_one_claim_stands() {
+        use RequestState::*;
+        let mine = Claimed { by_caller: true };
+        let theirs = Claimed { by_caller: false };
+        let cases = [
+            (Queued, Ok(()), "a queued request"),
+            (mine, Ok(()), "its own claim again, as a retry"),
+            (
+                theirs,
+                Err(REQUEST_TAKEN.to_string()),
+                "another worker's claim",
+            ),
+            (Done, Err(REQUEST_DONE.to_string()), "an answered request"),
+        ];
+        for (state, want, what) in cases {
+            assert_eq!(can_claim_request(false, true, state), want, "{what}");
+        }
+        // Authorization comes before the state, whatever it is.
+        for state in [Queued, mine, theirs, Done] {
+            assert_eq!(
+                can_claim_request(true, false, state),
+                Err(NOT_QUEUE_WORKER.to_string()),
+                "a signed-in non-worker, the work's owner included"
+            );
+            assert_eq!(
+                can_claim_request(false, false, state),
+                Err(NOT_SIGNED_IN.to_string()),
+                "anyone else"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_claiming_worker_completes_or_releases() {
+        use RequestState::*;
+        let cases = [
+            (Claimed { by_caller: true }, Ok(())),
+            (Claimed { by_caller: false }, Err(REQUEST_TAKEN.to_string())),
+            (Queued, Err(REQUEST_NOT_CLAIMED.to_string())),
+            (Done, Err(REQUEST_DONE.to_string())),
+        ];
+        for (state, want) in cases {
+            assert_eq!(can_finish_request(false, true, state), want, "{state:?}");
+            assert_eq!(
+                can_finish_request(true, false, state),
+                Err(NOT_QUEUE_WORKER.to_string())
+            );
+            assert_eq!(
+                can_finish_request(false, false, state),
+                Err(NOT_SIGNED_IN.to_string())
+            );
+        }
+    }
+
+    #[test]
+    fn an_expiry_releases_only_the_claim_it_was_set_for() {
+        assert!(
+            claim_has_expired(Some(100), 100),
+            "the same claim, still held"
+        );
+        assert!(!claim_has_expired(Some(200), 100), "claimed again since");
+        assert!(!claim_has_expired(None, 100), "completed or released since");
+    }
+
+    #[test]
+    fn the_claim_timeout_is_a_positive_whole_number_of_seconds_or_the_default() {
+        assert_eq!(claim_timeout_secs(None), CLAIM_TIMEOUT_SECS_DEFAULT);
+        assert_eq!(claim_timeout_secs(Some("20")), 20);
+        assert_eq!(claim_timeout_secs(Some(" 20 ")), 20);
+        for bad in ["", "0", "-5", "ten", "1.5"] {
+            assert_eq!(
+                claim_timeout_secs(Some(bad)),
+                CLAIM_TIMEOUT_SECS_DEFAULT,
+                "{bad:?}"
+            );
+        }
     }
 }

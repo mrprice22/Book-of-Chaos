@@ -90,6 +90,14 @@ export const ChapterDep = __t.object("ChapterDep", {
 });
 export type ChapterDep = __Infer<typeof ChapterDep>;
 
+export const ClaimExpiry = __t.object("ClaimExpiry", {
+  scheduledId: __t.u64(),
+  scheduledAt: __t.scheduleAt(),
+  requestId: __t.u64(),
+  claimedAt: __t.timestamp(),
+});
+export type ClaimExpiry = __Infer<typeof ClaimExpiry>;
+
 export const KnowledgeBlock = __t.object("KnowledgeBlock", {
   blockId: __t.u64(),
   chapterId: __t.u64(),
