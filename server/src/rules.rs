@@ -783,7 +783,8 @@ pub const FORK_CAP_MAX: u32 = 10_000;
 ///
 /// `mode` is `"open"` or `"off"`. With no `fork` key at all, forking is off: the
 /// safe reading of a work whose owner never said. Each cap is optional, and an
-/// absent one means the owner set none (M19's per-user rate limit still applies).
+/// absent one means the owner set none. (A fork *request* is also held to the core's own
+/// per-user rate limit, `REQUEST_RATE_MAX`; a fork made by hand is not.)
 /// The caps are enforced by the reducers that fork (M17.4, M19.2), never the client.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ForkPolicy {
@@ -1078,29 +1079,41 @@ pub fn can_fork(
     if !can_read_node {
         return Err(NODE_GONE.to_string());
     }
-    if !is_work_owner {
-        if !policy.open {
-            return Err(FORKS_OFF.to_string());
-        }
-        if policy
-            .per_user_per_day
-            .is_some_and(|cap| today.by_caller >= cap)
-        {
-            return Err(format!(
-                "You have forked this work as often today as its owner allows ({} a day). \
-                 Try again later.",
-                policy.per_user_per_day.unwrap_or_default()
-            ));
-        }
-        if policy.per_day.is_some_and(|cap| today.on_work >= cap) {
-            return Err(
-                "This work has had as many forks today as its owner allows. Try again later."
-                    .to_string(),
-            );
-        }
-    }
+    check_fork_policy(is_work_owner, policy, today)?;
     if payload_json.len() > PAYLOAD_MAX {
         return Err(format!("A step can be at most {} KiB.", PAYLOAD_MAX / 1024));
+    }
+    Ok(())
+}
+
+/// Pure: a work's fork policy (M16.4), as `fork` and `request_fork` apply it. It binds
+/// everyone but the work's owner: forking must be open, and neither daily cap reached.
+fn check_fork_policy(
+    is_work_owner: bool,
+    policy: &ForkPolicy,
+    today: ForksToday,
+) -> Result<(), String> {
+    if is_work_owner {
+        return Ok(());
+    }
+    if !policy.open {
+        return Err(FORKS_OFF.to_string());
+    }
+    if policy
+        .per_user_per_day
+        .is_some_and(|cap| today.by_caller >= cap)
+    {
+        return Err(format!(
+            "You have forked this work as often today as its owner allows ({} a day). \
+             Try again later.",
+            policy.per_user_per_day.unwrap_or_default()
+        ));
+    }
+    if policy.per_day.is_some_and(|cap| today.on_work >= cap) {
+        return Err(
+            "This work has had as many forks today as its owner allows. Try again later."
+                .to_string(),
+        );
     }
     Ok(())
 }
@@ -1584,6 +1597,119 @@ pub fn can_put_owner_state_again(
     } else {
         Err("This chunk is already stored, and a chunk is never changed.".to_string())
     }
+}
+
+// ---------------------------------------------------------------------------
+// The request queue (M19.2)
+// ---------------------------------------------------------------------------
+
+/// Decision 0003's general cap on a free-text argument, for a request's words.
+pub const REQUEST_TEXT_MAX: usize = 256 * 1024;
+
+/// How many requests one caller may make within `REQUEST_WINDOW_MICROS`, across
+/// every work. This is the core's own per-user rate limit. Unlike a fork policy's
+/// caps, it binds the work's owner too: it protects the workers, which run on their
+/// owners' machines, and not a policy any owner chose.
+pub const REQUEST_RATE_MAX: u32 = 60;
+
+/// The window `REQUEST_RATE_MAX` counts over: the last hour, rolling.
+pub const REQUEST_WINDOW_MICROS: i64 = 60 * 60 * 1_000_000;
+
+/// The refusal for a branch the caller may not read, worded as for one that does not
+/// exist (as `find_branch` words it), so a refusal never confirms a private branch.
+pub const BRANCH_GONE: &str = "That branch no longer exists.";
+
+/// The refusal from `request_turn` for a reader who can read the branch but does not
+/// own it. A branch is its owner's line (M17.3), so a turn of their own is a fork.
+pub const NOT_TURN_TAKER: &str =
+    "Only the owner of this branch can take its next turn. Fork it to take a turn of your own.";
+
+/// The refusal from `request_turn` on a branch with no step yet: a turn answers the
+/// latest step, and a work's first one is its worker's.
+pub const BRANCH_EMPTY: &str = "This branch has no steps yet, so there is nothing to answer.";
+
+/// The refusal from `request_turn` while the caller's last turn on the branch is
+/// still queued or claimed. Its answer will move the head, so a second turn asked
+/// now would answer a step that is about to be out of date.
+pub const TURN_WAITING: &str =
+    "Your last turn on this branch is still waiting. Ask again once it is answered.";
+
+/// Pure: the per-user rate limit, given the caller's requests in the window.
+fn check_request_rate(recent_requests: u32) -> Result<(), String> {
+    if recent_requests >= REQUEST_RATE_MAX {
+        return Err(format!(
+            "You have made {REQUEST_RATE_MAX} requests in the last hour, the most anyone can. \
+             Try again later."
+        ));
+    }
+    Ok(())
+}
+
+/// Pure: a request's words are not empty, and within decision 0003's cap.
+fn check_request_text(text: &str) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Err("Write something to send.".to_string());
+    }
+    if text.len() > REQUEST_TEXT_MAX {
+        return Err(format!(
+            "A request can be at most {} KiB.",
+            REQUEST_TEXT_MAX / 1024
+        ));
+    }
+    Ok(())
+}
+
+/// Pure: `request_turn` (M19.2). Authorization first: a signed-in caller who reads the
+/// branch and owns it, as `append_node` asks of a human. Then the rate limit. Then
+/// the branch's state: a step to answer, and no turn of the caller's already
+/// waiting there. Then the words.
+pub fn can_request_turn(
+    signed_in: bool,
+    can_read_branch: bool,
+    is_branch_owner: bool,
+    recent_requests: u32,
+    has_head: bool,
+    turn_waiting: bool,
+    text: &str,
+) -> Result<(), String> {
+    require_signed_in(signed_in)?;
+    if !can_read_branch {
+        return Err(BRANCH_GONE.to_string());
+    }
+    if !is_branch_owner {
+        return Err(NOT_TURN_TAKER.to_string());
+    }
+    check_request_rate(recent_requests)?;
+    if !has_head {
+        return Err(BRANCH_EMPTY.to_string());
+    }
+    if turn_waiting {
+        return Err(TURN_WAITING.to_string());
+    }
+    check_request_text(text)
+}
+
+/// Pure: `request_fork` (M19.2). It is held to everything `fork` is, so a fork asked of
+/// a worker is no easier than one made by hand. Authorization first: a signed-in
+/// caller who may read the node. Then the work's fork policy, which binds everyone
+/// but the work's owner, with the fork requests still waiting counted in `today`.
+/// Then the rate limit, and the words.
+pub fn can_request_fork(
+    signed_in: bool,
+    can_read_node: bool,
+    is_work_owner: bool,
+    policy: &ForkPolicy,
+    today: ForksToday,
+    recent_requests: u32,
+    text: &str,
+) -> Result<(), String> {
+    require_signed_in(signed_in)?;
+    if !can_read_node {
+        return Err(NODE_GONE.to_string());
+    }
+    check_fork_policy(is_work_owner, policy, today)?;
+    check_request_rate(recent_requests)?;
+    check_request_text(text)
 }
 
 #[cfg(test)]
@@ -3746,5 +3872,166 @@ mod tests {
     fn the_block_type_is_checked_before_the_authors_input() {
         let err = can_write_quiz(true, false, 0, &[]).unwrap_err();
         assert!(err.contains("not a quiz"), "unhelpful message: {err}");
+    }
+
+    #[test]
+    fn who_may_request_a_turn() {
+        // [signed in, reads the branch, owns it], and the answer.
+        let cases = [
+            ((true, true, true), Ok(()), "the branch's owner"),
+            (
+                (true, true, false),
+                Err(NOT_TURN_TAKER.to_string()),
+                "a reader of someone else's branch",
+            ),
+            (
+                (true, false, false),
+                Err(BRANCH_GONE.to_string()),
+                "a stranger to a private branch, told only that it is gone",
+            ),
+            (
+                (false, true, true),
+                Err(NOT_SIGNED_IN.to_string()),
+                "the branch's owner, signed out",
+            ),
+            (
+                (false, false, false),
+                Err(NOT_SIGNED_IN.to_string()),
+                "anyone else, signed out",
+            ),
+        ];
+        for ((signed_in, reads, owns), want, who) in cases {
+            assert_eq!(
+                can_request_turn(signed_in, reads, owns, 0, true, false, "Go on."),
+                want,
+                "{who}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_turn_is_checked_in_order_authorization_rate_branch_words() {
+        let big = "x".repeat(REQUEST_TEXT_MAX + 1);
+        let at_rate = REQUEST_RATE_MAX;
+        // Each case breaks everything after its own check too, so it proves the order.
+        let cases: [(bool, bool, u32, bool, bool, &str, &str); 6] = [
+            (false, false, at_rate, false, true, "", NOT_SIGNED_IN),
+            (true, false, at_rate, false, true, "", NOT_TURN_TAKER),
+            (
+                true,
+                true,
+                at_rate,
+                false,
+                true,
+                "",
+                "requests in the last hour",
+            ),
+            (true, true, 0, false, true, "", BRANCH_EMPTY),
+            (true, true, 0, true, true, "", TURN_WAITING),
+            (true, true, 0, true, false, &big, "at most 256 KiB"),
+        ];
+        for (signed_in, owns, recent, has_head, waiting, text, want) in cases {
+            let err = can_request_turn(signed_in, true, owns, recent, has_head, waiting, text)
+                .unwrap_err();
+            assert!(err.contains(want), "expected {want:?}, got {err:?}");
+        }
+    }
+
+    #[test]
+    fn a_requests_words_are_not_empty_and_within_the_cap() {
+        let turn = |text: &str| can_request_turn(true, true, true, 0, true, false, text);
+        assert_eq!(
+            turn(&"x".repeat(REQUEST_TEXT_MAX)),
+            Ok(()),
+            "exactly the cap"
+        );
+        assert!(
+            turn(&"x".repeat(REQUEST_TEXT_MAX + 1)).is_err(),
+            "one byte over"
+        );
+        for blank in ["", "   ", "\n\t"] {
+            assert_eq!(
+                turn(blank),
+                Err("Write something to send.".to_string()),
+                "{blank:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_rate_limit_binds_everyone_and_counts_the_window() {
+        let turn = |recent| can_request_turn(true, true, true, recent, true, false, "Go on.");
+        assert_eq!(turn(REQUEST_RATE_MAX - 1), Ok(()), "one under");
+        assert!(turn(REQUEST_RATE_MAX).is_err(), "at the limit");
+        // The work's owner too, unlike a fork policy's caps.
+        let open = ForkPolicy {
+            open: true,
+            per_user_per_day: None,
+            per_day: None,
+        };
+        let none = ForksToday {
+            by_caller: 0,
+            on_work: 0,
+        };
+        let fork = |recent| can_request_fork(true, true, true, &open, none, recent, "Instead.");
+        assert_eq!(fork(REQUEST_RATE_MAX - 1), Ok(()));
+        assert!(
+            fork(REQUEST_RATE_MAX)
+                .unwrap_err()
+                .contains("requests in the last hour")
+        );
+    }
+
+    #[test]
+    fn a_fork_request_is_held_to_the_fork_policy() {
+        let capped = ForkPolicy {
+            open: true,
+            per_user_per_day: Some(1),
+            per_day: Some(2),
+        };
+        let today = |by_caller, on_work| ForksToday { by_caller, on_work };
+        let ask = |owner: bool, policy: &ForkPolicy, today| {
+            can_request_fork(true, true, owner, policy, today, 0, "Instead.")
+        };
+        assert_eq!(ask(false, &capped, today(0, 0)), Ok(()), "under both caps");
+        assert!(
+            ask(false, &capped, today(1, 1))
+                .unwrap_err()
+                .contains("(1 a day)")
+        );
+        assert!(
+            ask(false, &capped, today(0, 2))
+                .unwrap_err()
+                .contains("as many forks today")
+        );
+        assert_eq!(
+            ask(false, &ForkPolicy::OFF, today(0, 0)),
+            Err(FORKS_OFF.to_string())
+        );
+        // The owner is bound by none of it.
+        assert_eq!(ask(true, &ForkPolicy::OFF, today(9, 9)), Ok(()));
+        assert_eq!(ask(true, &capped, today(9, 9)), Ok(()));
+    }
+
+    #[test]
+    fn a_fork_request_is_checked_in_order_authorization_policy_rate_words() {
+        let none = ForksToday {
+            by_caller: 0,
+            on_work: 0,
+        };
+        let at_rate = REQUEST_RATE_MAX;
+        let off = ForkPolicy::OFF;
+        let open = ForkPolicy {
+            open: true,
+            ..ForkPolicy::OFF
+        };
+        let fork = |signed_in, reads, policy: &ForkPolicy, recent, text| {
+            can_request_fork(signed_in, reads, false, policy, none, recent, text).unwrap_err()
+        };
+        assert_eq!(fork(false, false, &off, at_rate, ""), NOT_SIGNED_IN);
+        assert_eq!(fork(true, false, &off, at_rate, ""), NODE_GONE);
+        assert_eq!(fork(true, true, &off, at_rate, ""), FORKS_OFF);
+        assert!(fork(true, true, &open, at_rate, "").contains("in the last hour"));
+        assert_eq!(fork(true, true, &open, 0, ""), "Write something to send.");
     }
 }

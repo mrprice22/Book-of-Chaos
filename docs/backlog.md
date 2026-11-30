@@ -758,8 +758,17 @@ test that proves it went red first.
       workers. A reader's words are their own, so other readers of the branch don't see
       them. `purge_branch` removes a branch's requests. No reducer writes a row until
       M19.2, so the live check for now is the raw-table refusal in `works`
-- [ ] **M19.2** `request_turn` and `request_fork`, with per-user rate limits and the owner's
+- [x] **M19.2** `request_turn` and `request_fork`, with per-user rate limits and the owner's
       caps enforced in the reducer
+      `request_turn(branch, text)`: only the branch's owner, signed in, may ask, as only
+      they append to it as a human. It is queued at the head, and refused on an empty
+      branch or while the caller's last turn there still waits.
+      `request_fork(node, text)`: held to everything `fork` is
+      (`rules::check_fork_policy`, shared). A fork request still waiting counts against
+      the caps, for `fork` too, so queueing is no way round them. A done one is not
+      counted, so M19.3 must make its fork when it completes. The per-user rate limit is
+      the core's own: 60 requests an hour across every work, binding the work's owner
+      too (`rules::REQUEST_RATE_MAX`). Live in `works`, and `anonymous` lists both
 - [ ] **M19.3** `claim_request`, `complete_request` and `release_request` for authorized
       workers only. A claim cannot be taken twice, and a stale claim is released after a
       timeout

@@ -1222,6 +1222,119 @@ pub fn fork(ctx: &ReducerContext, node_id: String, payload_json: String) -> Resu
     Ok(())
 }
 
+/// Ask the work's worker for the next step on a branch (M19.2), answering its head.
+/// Only the branch's owner takes its turns, as only they append to it as a human.
+#[spacetimedb::reducer]
+pub fn request_turn(ctx: &ReducerContext, branch_id: u64, text: String) -> Result<(), String> {
+    // Authorization first. Every fact is gathered without returning early, so a caller
+    // who is not signed in is told so whatever id it named.
+    let me = ctx.sender();
+    let found = ctx
+        .db
+        .branches()
+        .branch_id()
+        .find(branch_id)
+        .and_then(|branch| {
+            let work = ctx.db.works().work_id().find(branch.work_id)?;
+            Some((branch, work))
+        });
+    let readable = found
+        .as_ref()
+        .is_some_and(|(branch, work)| caller_reads_branch(ctx, work, branch));
+    let is_branch_owner = found.as_ref().is_some_and(|(branch, _)| branch.owner == me);
+    let head = found.as_ref().and_then(|(branch, _)| branch.head.clone());
+    let turn_waiting = ctx.db.requests().branch_id().filter(branch_id).any(|r| {
+        r.requester == me && r.kind == RequestKind::Turn && r.status != RequestStatus::Done
+    });
+    rules::can_request_turn(
+        caller_signed_in(ctx),
+        readable,
+        is_branch_owner,
+        requests_this_hour(ctx),
+        head.is_some(),
+        turn_waiting,
+        &text,
+    )?;
+    let (Some((branch, _)), Some(node_id)) = (found, head) else {
+        return Err(rules::BRANCH_GONE.to_string());
+    };
+
+    ctx.db.requests().insert(WorkRequest {
+        request_id: 0, // assigned by #[auto_inc]
+        work_id: branch.work_id,
+        branch_id,
+        node_id,
+        kind: RequestKind::Turn,
+        text,
+        status: RequestStatus::Queued,
+        requester: me,
+        requested_at: ctx.timestamp,
+        claimed_by: None,
+        claimed_at: None,
+    });
+    Ok(())
+}
+
+/// Ask the work's worker for a new branch grown from a node (M19.2), the request's
+/// words in place of that node. It is held to everything `fork` is: the caller reads
+/// the node, and the work's fork policy and its caps, which count this request
+/// while it waits.
+#[spacetimedb::reducer]
+pub fn request_fork(ctx: &ReducerContext, node_id: String, text: String) -> Result<(), String> {
+    // Authorization first, gathered as `fork` gathers it.
+    let me = ctx.sender();
+    let source = ctx.db.nodes().node_id().find(&node_id);
+    let found = source.as_ref().and_then(|node| {
+        let branch = ctx.db.branches().branch_id().find(node.branch_id)?;
+        let work = ctx.db.works().work_id().find(node.work_id)?;
+        Some((branch, work))
+    });
+    let readable = found
+        .as_ref()
+        .is_some_and(|(branch, work)| caller_reads_branch(ctx, work, branch));
+    let is_work_owner = found.as_ref().is_some_and(|(_, work)| work.owner == me);
+    // Settings are validated on write, so this cannot fail; if it ever did, forking
+    // would read as off.
+    let policy = found
+        .as_ref()
+        .and_then(|(_, work)| rules::fork_policy(&work.settings_json).ok())
+        .unwrap_or(rules::ForkPolicy::OFF);
+    let today = found
+        .as_ref()
+        .map(|(_, work)| forks_today(ctx, work.work_id))
+        .unwrap_or(rules::ForksToday {
+            by_caller: 0,
+            on_work: 0,
+        });
+    rules::can_request_fork(
+        caller_signed_in(ctx),
+        readable,
+        is_work_owner,
+        &policy,
+        today,
+        requests_this_hour(ctx),
+        &text,
+    )?;
+    let Some((branch, work)) = found else {
+        return Err(rules::NODE_GONE.to_string());
+    };
+
+    ctx.db.requests().insert(WorkRequest {
+        request_id: 0, // assigned by #[auto_inc]
+        work_id: work.work_id,
+        branch_id: branch.branch_id,
+        node_id,
+        kind: RequestKind::Fork,
+        text,
+        status: RequestStatus::Queued,
+        requester: me,
+        requested_at: ctx.timestamp,
+        claimed_by: None,
+        claimed_at: None,
+    });
+    Ok(())
+}
+
 /// Set who reads a branch (M17.5): `Private`, `Shared` with every signed-in reader of
 /// its work, or `Public` to anonymous readers too. The branch's owner only, on their
 /// own branch. A branch is never more visible than its work, and a hidden one stays
@@ -1334,10 +1447,42 @@ fn forks_today(ctx: &ReducerContext, work_id: u64) -> rules::ForksToday {
         .filter(ctx.sender())
         .filter(|b| b.work_id == work_id && recent(b))
         .count();
+    // A fork request still waiting is a fork to be (M19.2), so it counts against the
+    // same caps: queueing forks is no way round them. A done one is not counted
+    // here, because completing it is what makes its fork (M19.3), counted above.
+    let pending: Vec<WorkRequest> = ctx
+        .db
+        .requests()
+        .work_id()
+        .filter(work_id)
+        .filter(|r| {
+            r.kind == RequestKind::Fork
+                && r.status != RequestStatus::Done
+                && r.requested_at.to_micros_since_unix_epoch() > since
+        })
+        .collect();
+    let pending_by_caller = pending
+        .iter()
+        .filter(|r| r.requester == ctx.sender())
+        .count();
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     rules::ForksToday {
-        by_caller: u32::try_from(by_caller).unwrap_or(u32::MAX),
-        on_work: u32::try_from(on_work).unwrap_or(u32::MAX),
+        by_caller: count(by_caller).saturating_add(count(pending_by_caller)),
+        on_work: count(on_work).saturating_add(count(pending.len())),
     }
+}
+
+/// How many requests the caller made in the rate limit's window, across every work.
+fn requests_this_hour(ctx: &ReducerContext) -> u32 {
+    let since = ctx.timestamp.to_micros_since_unix_epoch() - rules::REQUEST_WINDOW_MICROS;
+    let recent = ctx
+        .db
+        .requests()
+        .requester()
+        .filter(ctx.sender())
+        .filter(|r| r.requested_at.to_micros_since_unix_epoch() > since)
+        .count();
+    u32::try_from(recent).unwrap_or(u32::MAX)
 }
 
 /// May the caller read this branch of this work? The reducer's copy of what

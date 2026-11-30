@@ -837,6 +837,124 @@ test('fork is refused to a caller who is not signed in, or cannot read the node'
 });
 
 // ---------------------------------------------------------------------------
+// The request queue (M19.2). A request reaches its maker, the work's owner and its
+// workers. The owner's fork caps count a fork request while it waits.
+// ---------------------------------------------------------------------------
+
+/** The exact text of `rules::NOT_TURN_TAKER`, `BRANCH_GONE` and `TURN_WAITING`. */
+const NOT_TURN_TAKER = 'Only the owner of this branch can take its next turn. Fork it to take a turn of your own.';
+const BRANCH_GONE = 'That branch no longer exists.';
+const TURN_WAITING = 'Your last turn on this branch is still waiting. Ask again once it is answered.';
+
+function requestsOf(caller: Caller, workId: bigint) {
+  return [...caller.conn.db.visibleRequests.iter()].filter((r) => r.workId === workId);
+}
+
+/** A public work open to forks, a line of three on its trunk, and an authorized worker. */
+async function queueWork(settingsJson = OPEN()) {
+  const line = await lineOfThree(settingsJson);
+  const worker = await connectWorker();
+  await owner.conn.reducers.authorizeWorker({ workId: line.work.workId, worker: worker.identity });
+  await waitFor(() => workOf(worker, line.work.workId), 'the work, for its worker');
+  return { ...line, worker };
+}
+
+test('a turn request is queued at the head, read by its maker, the work’s owner and its worker only', async () => {
+  const { work, trunkId, b, worker } = await queueWork();
+  const reader = await subscribed(connectSignedIn(issuer));
+  await waitFor(() => nodesOf(reader, trunkId).find((n) => n.nodeId === b), 'the trunk, for the reader');
+  await reader.conn.reducers.fork({ nodeId: b, payloadJson: '{"n":"2, differently"}' });
+  const fork = await forkOf(reader, work.workId);
+
+  expect(await refusalFrom(reader.conn.reducers.requestTurn({ branchId: fork.branchId, text: 'And then?' }))).toBe('');
+  const request = await waitFor(() => requestsOf(reader, work.workId)[0], 'the request, for its maker');
+  expect(request.kind.tag).toBe('Turn');
+  expect(request.status.tag).toBe('Queued');
+  expect(request.branchId).toBe(fork.branchId);
+  expect(request.nodeId, 'it answers the head').toBe(fork.head);
+  expect(request.text).toBe('And then?');
+  expect(request.requester.toHexString()).toBe(reader.identity.toHexString());
+  expect(request.claimedBy).toBeUndefined();
+  expect(request.claimedAt).toBeUndefined();
+
+  // The queue: the work's owner and its worker read it.
+  for (const [who, caller] of [
+    ['the work’s owner', owner],
+    ['its worker', worker],
+  ] as const) {
+    const seen = await waitFor(() => requestsOf(caller, work.workId)[0], `the request, for ${who}`);
+    expect(seen.requestId, who).toBe(request.requestId);
+  }
+  // Another reader of the same public work does not, and holds no request at all.
+  const other = await subscribed(connectSignedIn(issuer));
+  await waitFor(() => nodesOf(other, trunkId).find((n) => n.nodeId === b), 'the trunk, for another reader');
+  expect([...other.conn.db.visibleRequests.iter()]).toEqual([]);
+});
+
+test('request_turn is refused on a branch the caller does not own or cannot read, or while its last turn waits', async () => {
+  const { work, trunkId, b } = await queueWork();
+  const reader = await subscribed(connectSignedIn(issuer));
+  await waitFor(() => nodesOf(reader, trunkId).find((n) => n.nodeId === b), 'the trunk, for the reader');
+  const turn = (who: Caller, branchId: bigint, text = 'Go on.') =>
+    refusalFrom(who.conn.reducers.requestTurn({ branchId, text }));
+
+  // The trunk is the work owner's line: a reader of it is refused, its owner is not.
+  expect(await turn(reader, trunkId), 'a reader of the trunk').toBe(NOT_TURN_TAKER);
+  expect(await turn(owner, trunkId), 'the control: the trunk’s owner').toBe('');
+  expect(await turn(owner, trunkId), 'a second turn while the first waits').toBe(TURN_WAITING);
+
+  // A private fork is the reader's; to another reader it does not exist.
+  await reader.conn.reducers.fork({ nodeId: b, payloadJson: '{}' });
+  const fork = await forkOf(reader, work.workId);
+  const other = await subscribed(connectSignedIn(issuer));
+  expect(await turn(other, fork.branchId), 'someone else’s private fork').toBe(BRANCH_GONE);
+  expect(await turn(other, 987_654_321n), 'a branch that never existed reads the same').toBe(BRANCH_GONE);
+  expect(await turn(reader, fork.branchId, '  '), 'no words').toBe('Write something to send.');
+  const anon = await subscribed(connectAs());
+  expect(await turn(anon, fork.branchId)).toBe(NOT_SIGNED_IN);
+
+  await waitFor(() => (requestsOf(owner, work.workId).length === 1 ? true : undefined), 'the one request');
+  expect(requestsOf(owner, work.workId).map((r) => r.requester.toHexString())).toEqual([owner.identity.toHexString()]);
+});
+
+test('an over-cap fork request is refused by the server, and a waiting one counts against the caps', async () => {
+  const closed = await queueWork('{}');
+  const viewer = await subscribed(connectSignedIn(issuer));
+  await waitFor(() => nodesOf(viewer, closed.trunkId).find((n) => n.nodeId === closed.b), 'the closed work');
+  const ask = (who: Caller, nodeId: string) =>
+    refusalFrom(who.conn.reducers.requestFork({ nodeId, text: 'What if instead…' }));
+  expect(await ask(viewer, closed.b), 'forks off').toBe(FORKS_OFF);
+  expect(await ask(owner, closed.b), 'the control, and the owner’s exemption').toBe('');
+
+  const capped = await queueWork(OPEN(',"per_user_per_day":1,"per_day":2'));
+  const [first, second, third] = [
+    await subscribed(connectSignedIn(issuer)),
+    await subscribed(connectSignedIn(issuer)),
+    await subscribed(connectSignedIn(issuer)),
+  ];
+  expect(await ask(first, capped.b), 'one under both caps').toBe('');
+  const request = await waitFor(() => requestsOf(first, capped.work.workId)[0], 'the fork request');
+  expect(request.kind.tag).toBe('Fork');
+  expect(request.nodeId, 'the node to grow from').toBe(capped.b);
+  expect(request.branchId).toBe(capped.trunkId);
+
+  expect(await ask(first, capped.b), 'the per-user cap').toContain('(1 a day)');
+  // The waiting request is a fork to be: a fork made by hand is refused at the cap too.
+  expect(
+    await refusalFrom(first.conn.reducers.fork({ nodeId: capped.b, payloadJson: '{}' })),
+    'a fork by hand, at the cap',
+  ).toContain('(1 a day)');
+  expect(await ask(second, capped.b), 'the second on the work').toBe('');
+  expect(await ask(third, capped.b), 'the per-work cap').toContain('as many forks today');
+  expect(await ask(owner, capped.b), 'the owner').toBe('');
+
+  const stranger = await subscribed(connectSignedIn(issuer));
+  const secretWork = await makeWork(PRIVATE, OPEN());
+  const secret = await append(owner, (await trunkOf(secretWork)).branchId, undefined, '{}');
+  expect(await ask(stranger, secret), 'a private work’s node').toBe(NODE_GONE);
+});
+
+// ---------------------------------------------------------------------------
 // Sharing, hiding and purging (M17.5). `shared` reaches every signed-in reader of
 // the work, `public` anonymous ones too, and hiding wins over both.
 // ---------------------------------------------------------------------------

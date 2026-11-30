@@ -51,6 +51,8 @@ import PutDocumentReducer from "./put_document_reducer";
 import PutOwnerStateReducer from "./put_owner_state_reducer";
 import RegisterSchemaReducer from "./register_schema_reducer";
 import ReorderChaptersReducer from "./reorder_chapters_reducer";
+import RequestForkReducer from "./request_fork_reducer";
+import RequestTurnReducer from "./request_turn_reducer";
 import RevokeWorkerReducer from "./revoke_worker_reducer";
 import SetAnonymousAccessReducer from "./set_anonymous_access_reducer";
 import SetBlockDepsReducer from "./set_block_deps_reducer";
@@ -291,6 +293,8 @@ const reducersSchema = __reducers(
   __reducerSchema("put_owner_state", PutOwnerStateReducer),
   __reducerSchema("register_schema", RegisterSchemaReducer),
   __reducerSchema("reorder_chapters", ReorderChaptersReducer),
+  __reducerSchema("request_fork", RequestForkReducer),
+  __reducerSchema("request_turn", RequestTurnReducer),
   __reducerSchema("revoke_worker", RevokeWorkerReducer),
   __reducerSchema("set_anonymous_access", SetAnonymousAccessReducer),
   __reducerSchema("set_block_deps", SetBlockDepsReducer),
