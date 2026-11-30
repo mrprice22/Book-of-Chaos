@@ -83,6 +83,7 @@ import VisibleOwnerStateRow from "./visible_owner_state_table";
 import VisibleQuizConfigRow from "./visible_quiz_config_table";
 import VisibleQuizOptionsRow from "./visible_quiz_options_table";
 import VisibleQuizQuestionsRow from "./visible_quiz_questions_table";
+import VisibleRequestsRow from "./visible_requests_table";
 import VisibleWorkSchemasRow from "./visible_work_schemas_table";
 import VisibleWorkWorkersRow from "./visible_work_workers_table";
 import VisibleWorksRow from "./visible_works_table";
@@ -241,6 +242,13 @@ const tablesSchema = __schema({
     constraints: [
     ],
   }, VisibleQuizQuestionsRow),
+  visibleRequests: __table({
+    name: 'visible_requests',
+    indexes: [
+    ],
+    constraints: [
+    ],
+  }, VisibleRequestsRow),
   visibleWorkSchemas: __table({
     name: 'visible_work_schemas',
     indexes: [
@@ -333,6 +341,8 @@ type __SchemaWithTableAccessorAliases = Omit<typeof tablesSchema.schemaType, "ta
     readonly "visible_quiz_options": Omit<typeof tablesSchema.schemaType.tables["visibleQuizOptions"], "accessorName"> & { readonly accessorName: "visible_quiz_options" };
     /** @deprecated Use `visibleQuizQuestions` instead. This alias will be removed in the next major version. */
     readonly "visible_quiz_questions": Omit<typeof tablesSchema.schemaType.tables["visibleQuizQuestions"], "accessorName"> & { readonly accessorName: "visible_quiz_questions" };
+    /** @deprecated Use `visibleRequests` instead. This alias will be removed in the next major version. */
+    readonly "visible_requests": Omit<typeof tablesSchema.schemaType.tables["visibleRequests"], "accessorName"> & { readonly accessorName: "visible_requests" };
     /** @deprecated Use `visibleWorkSchemas` instead. This alias will be removed in the next major version. */
     readonly "visible_work_schemas": Omit<typeof tablesSchema.schemaType.tables["visibleWorkSchemas"], "accessorName"> & { readonly accessorName: "visible_work_schemas" };
     /** @deprecated Use `visibleWorkWorkers` instead. This alias will be removed in the next major version. */
@@ -372,6 +382,7 @@ const tableAccessorAliases = {
   "visible_quiz_config": "visibleQuizConfig",
   "visible_quiz_options": "visibleQuizOptions",
   "visible_quiz_questions": "visibleQuizQuestions",
+  "visible_requests": "visibleRequests",
   "visible_work_schemas": "visibleWorkSchemas",
   "visible_work_workers": "visibleWorkWorkers",
   "visible_works": "visibleWorks",
@@ -425,6 +436,8 @@ export type DbView = __DbViewBase & {
   readonly "visible_quiz_options": __DbViewBase["visibleQuizOptions"];
   /** @deprecated Use `visibleQuizQuestions` instead. This alias will be removed in the next major version. */
   readonly "visible_quiz_questions": __DbViewBase["visibleQuizQuestions"];
+  /** @deprecated Use `visibleRequests` instead. This alias will be removed in the next major version. */
+  readonly "visible_requests": __DbViewBase["visibleRequests"];
   /** @deprecated Use `visibleWorkSchemas` instead. This alias will be removed in the next major version. */
   readonly "visible_work_schemas": __DbViewBase["visibleWorkSchemas"];
   /** @deprecated Use `visibleWorkWorkers` instead. This alias will be removed in the next major version. */
@@ -465,6 +478,8 @@ export type Tables = __TablesBase & {
   readonly "visible_quiz_options": __TablesBase["visibleQuizOptions"];
   /** @deprecated Use `visibleQuizQuestions` instead. This alias will be removed in the next major version. */
   readonly "visible_quiz_questions": __TablesBase["visibleQuizQuestions"];
+  /** @deprecated Use `visibleRequests` instead. This alias will be removed in the next major version. */
+  readonly "visible_requests": __TablesBase["visibleRequests"];
   /** @deprecated Use `visibleWorkSchemas` instead. This alias will be removed in the next major version. */
   readonly "visible_work_schemas": __TablesBase["visibleWorkSchemas"];
   /** @deprecated Use `visibleWorkWorkers` instead. This alias will be removed in the next major version. */

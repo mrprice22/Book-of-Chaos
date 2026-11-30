@@ -591,6 +591,61 @@ pub struct OwnerStateChunk {
     pub written_at: Timestamp,
 }
 
+/// What a reader asks a work's worker for (M19.1): the next step on a branch, or a
+/// new branch grown from one of its nodes.
+#[derive(SpacetimeType, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestKind {
+    Turn,
+    Fork,
+}
+
+/// Where a request is in its life (M19.1). `Queued` until a worker claims it;
+/// `Claimed` while that worker works on it, going back to `Queued` if the claim is
+/// released or goes stale (M19.3); `Done` once the worker completes it.
+#[derive(SpacetimeType, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestStatus {
+    Queued,
+    Claimed,
+    Done,
+}
+
+/// A reader's request for a turn or a fork (M19.1), queued for the work's workers.
+/// Made by `request_turn` and `request_fork` (M19.2), and claimed, completed and
+/// released by an authorized worker (M19.3).
+///
+/// Private, behind `visible_requests`: a request reaches the reader who made it, the
+/// work's owner, and the work's authorized workers. Its text is the reader's own, so
+/// another reader of the branch does not see it. A view reaches rows only by index,
+/// so `work_id` and `requester` are indexed. Purging a branch removes its requests.
+#[spacetimedb::table(accessor = requests)]
+pub struct WorkRequest {
+    #[primary_key]
+    #[auto_inc]
+    pub request_id: u64,
+    /// The owning column: the owner and the workers reach a work's queue through it.
+    #[index(btree)]
+    pub work_id: u64,
+    /// Indexed so `purge_branch` reaches a branch's requests.
+    #[index(btree)]
+    pub branch_id: u64,
+    /// The node the request was made at: for a turn, the branch's head when it was
+    /// asked, so a worker can tell the branch has moved on; for a fork, the node to
+    /// grow the new branch from.
+    pub node_id: String,
+    pub kind: RequestKind,
+    /// The reader's words. The core stores them and never interprets them.
+    pub text: String,
+    pub status: RequestStatus,
+    /// Indexed because `visible_requests` reaches a reader's own requests through it.
+    #[index(btree)]
+    pub requester: Identity,
+    pub requested_at: Timestamp,
+    /// The worker holding the claim, while `status` is `Claimed`.
+    pub claimed_by: Option<Identity>,
+    /// When it was claimed, so a stale claim can be released (M19.3).
+    pub claimed_at: Option<Timestamp>,
+}
+
 // ---------------------------------------------------------------------------
 // Lifecycle reducers
 // ---------------------------------------------------------------------------
@@ -1223,6 +1278,7 @@ pub fn purge_branch(ctx: &ReducerContext, branch_id: u64) -> Result<(), String> 
     };
     rules::can_purge_branch(true, is_work_owner, target)?;
 
+    ctx.db.requests().branch_id().delete(branch_id);
     ctx.db.owner_state().branch_id().delete(branch_id);
     ctx.db.node_documents().branch_id().delete(branch_id);
     ctx.db.nodes().branch_id().delete(branch_id);
@@ -2441,6 +2497,31 @@ fn visible_nodes(ctx: &ViewContext) -> Vec<Node> {
 /// the work's or the branch's visibility. Reached through indexes only.
 #[spacetimedb::view(accessor = visible_owner_state, public)]
 fn visible_owner_state(ctx: &ViewContext) -> Vec<OwnerStateChunk> {
+    works_owned_or_worked(ctx)
+        .into_iter()
+        .flat_map(|work_id| ctx.db.owner_state().work_id().filter(work_id))
+        .collect()
+}
+
+/// The requests this caller may read (M19.1): every request on a work it owns or
+/// was authorized to work for, which is the queue, and every request it made
+/// itself, wherever it waits. Nobody else's. Reached through indexes only.
+#[spacetimedb::view(accessor = visible_requests, public)]
+fn visible_requests(ctx: &ViewContext) -> Vec<WorkRequest> {
+    let mut rows: Vec<WorkRequest> = works_owned_or_worked(ctx)
+        .into_iter()
+        .flat_map(|work_id| ctx.db.requests().work_id().filter(work_id))
+        .chain(ctx.db.requests().requester().filter(ctx.sender()))
+        .collect();
+    // A request the caller made on a work it owns is reached both ways.
+    rows.sort_unstable_by_key(|request| request.request_id);
+    rows.dedup_by_key(|request| request.request_id);
+    rows
+}
+
+/// The ids of the works this caller owns, and of those whose `work_workers` names
+/// it, once each.
+fn works_owned_or_worked(ctx: &ViewContext) -> Vec<u64> {
     let me = ctx.sender();
     let mut work_ids: Vec<u64> = ctx
         .db
@@ -2459,9 +2540,6 @@ fn visible_owner_state(ctx: &ViewContext) -> Vec<OwnerStateChunk> {
     work_ids.sort_unstable();
     work_ids.dedup();
     work_ids
-        .into_iter()
-        .flat_map(|work_id| ctx.db.owner_state().work_id().filter(work_id))
-        .collect()
 }
 
 /// The documents on every node this caller may read (M18.1): a document is read as

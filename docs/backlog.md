@@ -748,8 +748,16 @@ test that proves it went red first.
 
 ## M19 — The request queue
 
-- [ ] **M19.1** `requests` table: kind (fork or turn), branch, text, status, claimed by,
+- [x] **M19.1** `requests` table: kind (fork or turn), branch, text, status, claimed by,
       claimed at
+      `requests` (private, `WorkRequest`), with kind `Turn` or `Fork` and status
+      `Queued`, `Claimed` or `Done`. One column was added: `node_id`, the node the
+      request was made at. For a turn that is the head when asked, so a worker can tell
+      the branch moved on; for a fork it is the node to grow from. `visible_requests`
+      shows a request to whoever made it, and to the work's owner and authorized
+      workers. A reader's words are their own, so other readers of the branch don't see
+      them. `purge_branch` removes a branch's requests. No reducer writes a row until
+      M19.2, so the live check for now is the raw-table refusal in `works`
 - [ ] **M19.2** `request_turn` and `request_fork`, with per-user rate limits and the owner's
       caps enforced in the reducer
 - [ ] **M19.3** `claim_request`, `complete_request` and `release_request` for authorized

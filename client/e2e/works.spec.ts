@@ -343,6 +343,8 @@ test('the work tables themselves cannot be subscribed to, only the views', async
   expect(await raw('SELECT * FROM node_documents')).toBe('refused');
   expect(await raw('SELECT * FROM visible_owner_state'), 'the control').toBe('applied');
   expect(await raw('SELECT * FROM owner_state')).toBe('refused');
+  expect(await raw('SELECT * FROM visible_requests'), 'the control').toBe('applied');
+  expect(await raw('SELECT * FROM requests')).toBe('refused');
 });
 
 // ---------------------------------------------------------------------------

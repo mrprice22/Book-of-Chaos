@@ -259,6 +259,21 @@ export const ReaderProgress = __t.object("ReaderProgress", {
 });
 export type ReaderProgress = __Infer<typeof ReaderProgress>;
 
+// The tagged union or sum type for the algebraic type `RequestKind`.
+export const RequestKind = __t.enum("RequestKind", {
+  Turn: __t.unit(),
+  Fork: __t.unit(),
+});
+export type RequestKind = __Infer<typeof RequestKind>;
+
+// The tagged union or sum type for the algebraic type `RequestStatus`.
+export const RequestStatus = __t.enum("RequestStatus", {
+  Queued: __t.unit(),
+  Claimed: __t.unit(),
+  Done: __t.unit(),
+});
+export type RequestStatus = __Infer<typeof RequestStatus>;
+
 export const SignedIn = __t.object("SignedIn", {
   identity: __t.identity(),
   firstSeen: __t.timestamp(),
@@ -286,6 +301,25 @@ export const Work = __t.object("Work", {
   updatedAt: __t.timestamp(),
 });
 export type Work = __Infer<typeof Work>;
+
+export const WorkRequest = __t.object("WorkRequest", {
+  requestId: __t.u64(),
+  workId: __t.u64(),
+  branchId: __t.u64(),
+  nodeId: __t.string(),
+  get kind() {
+    return RequestKind;
+  },
+  text: __t.string(),
+  get status() {
+    return RequestStatus;
+  },
+  requester: __t.identity(),
+  requestedAt: __t.timestamp(),
+  claimedBy: __t.option(__t.identity()),
+  claimedAt: __t.option(__t.timestamp()),
+});
+export type WorkRequest = __Infer<typeof WorkRequest>;
 
 export const WorkSchema = __t.object("WorkSchema", {
   workSchemaId: __t.u64(),
