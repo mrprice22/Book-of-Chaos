@@ -21,7 +21,8 @@ Repeat until the milestone is complete, you are blocked, or the user interrupts.
 
 - Read `docs/blocked.md`. **Any open entry halts the loop** — report it and stop.
 - Read `docs/backlog.md`. The task is the first `[~]`, or if there is none, the first `[ ]`.
-- Read `docs/mvp-scope.md` if the task touches anything you might be tempted to expand.
+- Read the current scope document (`docs/v0.3-scope.md` now that M13.4 has closed; `CLAUDE.md`
+  names it) if the task touches anything you might be tempted to expand.
 
 ### 2. Claim
 
@@ -112,7 +113,7 @@ When genuinely blocked, append an entry to `docs/blocked.md` using the template 
 leave the task as `[~]`, commit that, and stop with a short summary of what you need.
 
 Escalate for: missing credentials or paid services; a real fork in the road that
-`mvp-scope.md` does not settle; a task that appears to require deferred scope; three
+the current scope document does not settle; a task that appears to require deferred scope; three
 failed fixes on one failure; a broken upstream dependency.
 
 Do **not** escalate for: a legible test failure, an implementation choice with an obvious
@@ -120,7 +121,7 @@ default, or ambiguity in a deferred design-doc feature.
 
 ## Standing rules
 
-**Scope.** `docs/mvp-scope.md` is authoritative and the design doc is not. Ideas that
+**Scope.** The current scope document (`docs/v0.3-scope.md`) is authoritative and the design doc is not. Ideas that
 arrive mid-task go in the parking lot at the bottom of `docs/backlog.md` — never into the
 code.
 
