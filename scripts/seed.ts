@@ -322,7 +322,7 @@ async function addBlock(
  * "Only the owner of this book can change it."
  *
  * CI never meets this, because it starts with an empty database. A developer's
- * machine does, because `.devhome/spacetime-data` persists by design (M9.6).
+ * machine does, because `.devhome/spacetime-data-local` persists by design (M9.6).
  */
 function requireCurrentSeed(conn: DbConnection, bookId: bigint): void {
   const foundations = [...conn.db.visibleChapters.iter()].find(

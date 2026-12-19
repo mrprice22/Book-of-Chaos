@@ -130,6 +130,22 @@ If it says *Connection lost — retrying…*, the database is not up: check
 
 To start from nothing instead: `./scripts/deploy.sh local --clear`.
 
+**Books made locally before 2026-12-19** are in `.devhome/spacetime-data`, which the
+local stack no longer uses. Until then local publishes went out under the web login, so
+the web identity owns that database, and the local identity `deploy.sh` now uses cannot
+update it (see the comment above `LOCAL_CLI_CONFIG` in `scripts/deploy.sh`). The folder
+was left on disk. To look at those books again, start the server on it and serve the
+client. This publishes nothing, so it needs no network:
+
+```bash
+./scripts/dev.sh run 'spacetime start --listen-addr 0.0.0.0:3000 --data-dir .devhome/spacetime-data'
+./scripts/dev.sh run 'cd client && npm run dev -- --port 5173 --strictPort'   # second terminal
+```
+
+To publish new code to that database instead, publish as the web identity that owns it.
+That needs auth.spacetimedb.com to be reachable:
+`SPACETIME_DATA_DIR=.devhome/spacetime-data SPACETIME_LOCAL_CLI_CONFIG=.devhome/.config/spacetime/cli.toml ./scripts/deploy.sh local`.
+
 ---
 
 ## 2. The book and its map (≈1 min)

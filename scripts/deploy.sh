@@ -57,7 +57,27 @@ STDB_LOG="$LOG_DIR/spacetime.log"
 # Excluding the path from the cache list fixes that instance. Moving the state out of
 # $HOME entirely fixes the class: nothing CI caches can reach it, so no future edit to
 # a path list can put it back.
-STDB_DATA_DIR="${SPACETIME_DATA_DIR:-$REPO/.devhome/spacetime-data}"
+STDB_DATA_DIR="${SPACETIME_DATA_DIR:-$REPO/.devhome/spacetime-data-local}"
+
+# Local publishes sign in as a local identity, kept in a CLI config of their own.
+#
+# The default CLI config holds the web login (M13.1), because `remote` needs it. Using
+# it locally made every local publish depend on auth.spacetimedb.com: the local server
+# validates the token against that issuer, and when it cannot, the publish fails with
+# `401 Unauthorized: Invalid token: InvalidSignature` or `Error fetching public key for
+# issuer https://auth.spacetimedb.com`. On 2026-12-18 that turned all seven e2e stages
+# red for three gate runs in a row while CI, whose CLI is anonymous, stayed green on the
+# same commit.
+#
+# The local identity is minted once by the local server itself and saved below, so the
+# local gate needs no network and `remote` keeps the web login untouched. Not
+# `publish --anonymous`: that mints a new identity on every call, and the second publish
+# then fails the ownership check on the database the first one created.
+#
+# The data dir changed name (it was `.devhome/spacetime-data`) for the same reason:
+# that database is owned by the web identity, so the local one cannot update it. The old
+# dir is left on disk. docs/testing-runbook.md says how to open it again.
+LOCAL_CLI_CONFIG="${SPACETIME_LOCAL_CLI_CONFIG:-$REPO/.devhome/spacetime-local-cli.toml}"
 
 log() { printf '\033[1;34m==>\033[0m %s\n' "$*" >&2; }
 die() {
@@ -223,8 +243,19 @@ case "${BOC_CLAIM_TIMEOUT_SECS:-}" in
   *) CLAIM_TIMEOUT_ENV="BOC_CLAIM_TIMEOUT_SECS=$BOC_CLAIM_TIMEOUT_SECS" ;;
 esac
 
+# First use only: mint the local identity (see LOCAL_CLI_CONFIG above). The token is
+# never echoed. The check reads the file for the key name and nothing else.
+if ! grep -qs '^spacetimedb_token' "$LOCAL_CLI_CONFIG"; then
+  log "minting a local identity for local publishes (${LOCAL_CLI_CONFIG#"$REPO"/})"
+  LOCAL_TOKEN="$(curl -sf -X POST "$STDB_HOST/v1/identity" |
+    sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
+  [ -n "$LOCAL_TOKEN" ] || die_stdb "the local server did not issue an identity"
+  run "spacetime --config-path '$LOCAL_CLI_CONFIG' login --token '$LOCAL_TOKEN'" >/dev/null
+  unset LOCAL_TOKEN
+fi
+
 log "publishing module as $DB_NAME"
-run "cd server && BOC_TRUSTED_CLIENTS='$TRUSTED_CLIENTS' $CLAIM_TIMEOUT_ENV spacetime publish $PUBLISH_FLAGS $DB_NAME"
+run "cd server && BOC_TRUSTED_CLIENTS='$TRUSTED_CLIENTS' $CLAIM_TIMEOUT_ENV spacetime --config-path '$LOCAL_CLI_CONFIG' publish $PUBLISH_FLAGS $DB_NAME"
 
 # Bindings are committed, but a schema change with stale bindings produces a client
 # that type-checks against a module that no longer exists. Regenerating here keeps

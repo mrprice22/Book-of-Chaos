@@ -879,7 +879,7 @@ them.** The three v0.1 entries that used to live here became M9.
 - **The e2e harnesses leave junk books in the local database, forever.**
   `auth-reject` creates and *publishes* a control book on every run, `answer-key`
   creates a Draft one, and since M10.3 `quiz-gate` creates a third — three books
-  per run now, into `.devhome/spacetime-data`, which persists
+  per run now, into `.devhome/spacetime-data-local`, which persists
   between runs by design since M9.6. CI is unaffected (it starts empty), but a
   developer's local reader library fills up with "Authorization control
   1754…" over time, and the smoke test's assertions are one accumulated
@@ -989,10 +989,12 @@ them.** The three v0.1 entries that used to live here became M9.
   It happened once on 2026-11-19, in `auth-reject` only, and was green on rerun. It recurred
   on 2026-11-20, in `e2e-smoke` only, in the Stop hook's run after M15.3; the four other e2e
   stages published fine in the same run. CI is not
-  affected, because its CLI is anonymous. The fix, if it recurs: publish locally with
-  `--anonymous`, or with a local-only identity, so the dev database is not owned by the web
-  login. That is the same ownership trap the resolved M13.1 entry describes, so move the
-  data dir aside when switching.
+  affected, because its CLI is anonymous. **Done 2026-12-19**, after it recurred on
+  2026-12-18 in all seven e2e stages for three gate runs in a row: `deploy.sh local` now
+  publishes as a local identity, minted once by the local server into
+  `.devhome/spacetime-local-cli.toml`, onto a new data dir, `.devhome/spacetime-data-local`.
+  Not `--anonymous`, which mints a new identity per publish, so the second one fails
+  ownership. The old dir, owned by the web identity, was left on disk (testing runbook §1).
 - **Drop the retired `link_requests` table** (found by M15.3). SpacetimeDB refuses to drop
   a table that holds rows (`Cannot remove table link_requests: table contains data`), and
   the local database held leftover offers. Clear its rows first, by a one-off reducer or
