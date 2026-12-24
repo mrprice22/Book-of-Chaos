@@ -911,6 +911,13 @@ them.** The three v0.1 entries that used to live here became M9.
   second run waits (up to `VERIFY_LOCK_WAIT`, 1800 s) and says so. The Stop hook steps
   aside when a run from an earlier stop is still in flight. All three paths were checked
   by holding the locks by hand. Delete this entry once a week passes with no overlap.
+  **The lock itself jammed on 2026-12-24.** A gate run started the stopped dev container
+  at 07:19, the container's conmon inherited both lock descriptors, and it held them all
+  day: every hook stepped aside, and every gate waited 30 minutes and went red with no
+  stage run. Now neither lock is passed to a child (`9>&-` in `verify.sh`'s `tc`, `8>&-`
+  on the hook's gate call), and the lock files were renamed (`boc-verify-gate.lock`,
+  `stop-hook-gate.lock`), since the jammed ones are freed only by restarting the
+  container, which an unattended run may not do.
 
 - **`scope-guard` fires now, but its *warning* path has never run in CI.** Run #15 on
   `112864b` reported `scope-guard -> success` rather than `skipped`, which closes the

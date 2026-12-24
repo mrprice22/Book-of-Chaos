@@ -39,11 +39,16 @@ LIST_ONLY=0
 # The lock lives in the git dir: shared by the host and the dev container (same bind
 # mount), never committed, and present in CI's checkout. No git dir or no flock means
 # no lock, which is the old behaviour, not a failure.
+#
+# The file was `boc-verify.lock` until 2026-12-24, when a dev container that had
+# inherited it (see `tc` below) held it for good. A held lock is freed only by ending the
+# process that holds it, and that container could not be restarted by an unattended run,
+# so the name moved on with the fix. The old file is inert.
 VERIFY_LOCK_WAIT="${VERIFY_LOCK_WAIT:-1800}"
 if [ "$LIST_ONLY" = 0 ] && command -v flock >/dev/null 2>&1 &&
   git_dir="$(git -C "$REPO" rev-parse --git-common-dir 2>/dev/null)"; then
   case "$git_dir" in /*) ;; *) git_dir="$REPO/$git_dir" ;; esac
-  exec 9>"$git_dir/boc-verify.lock"
+  exec 9>"$git_dir/boc-verify-gate.lock"
   if ! flock -n 9; then
     echo "another verify.sh is running; waiting up to ${VERIFY_LOCK_WAIT}s for it to finish"
     if ! flock -w "$VERIFY_LOCK_WAIT" 9; then
@@ -70,11 +75,16 @@ toolchain_ready() {
 }
 
 # Execute inside whichever environment owns the toolchain.
+#
+# `9>&-`: a stage does not inherit the lock. A flock is held by every process that has
+# the file open, and a stage can start the stopped dev container, whose conmon outlives
+# this run. On 2026-12-24 one did, at 07:19: the container held the lock all day, and
+# every later run waited out VERIFY_LOCK_WAIT and went red without running a stage.
 tc() {
   if in_container || [ -n "${CI:-}" ]; then
-    bash -c "$BOOTSTRAP cd '$REPO' && $*"
+    bash -c "$BOOTSTRAP cd '$REPO' && $*" 9>&-
   else
-    "$REPO/scripts/dev.sh" run "$*"
+    "$REPO/scripts/dev.sh" run "$*" 9>&-
   fi
 }
 

@@ -27,14 +27,20 @@ mkdir -p "$STATE_DIR"
 # still run. A hook that finds one already in flight steps aside, and that run
 # reports its own verdict, waking Claude if it is red.
 if command -v flock >/dev/null 2>&1; then
-  exec 8>"$STATE_DIR/stop-hook.lock"
+  # Was stop-hook.lock until 2026-12-24; renamed for the reason verify.sh gives.
+  exec 8>"$STATE_DIR/stop-hook-gate.lock"
   if ! flock -n 8; then
     printf '{"systemMessage":"verify.sh from an earlier stop is still running; it will report its own verdict."}\n'
     exit 0
   fi
 fi
 
-output="$("$REPO/scripts/verify.sh" 2>&1)"
+# `8>&-`: the gate does not inherit this hook's lock. A lock is held by every process
+# that has the file open, and a gate run can start the stopped dev container, whose
+# conmon outlives the run. On 2026-12-24 one did, at 07:19, and the container held this
+# lock (and verify.sh's) all day: every hook stepped aside, and every gate waited out
+# VERIFY_LOCK_WAIT and went red without running a stage.
+output="$("$REPO/scripts/verify.sh" 8>&- 2>&1)"
 status=$?
 
 if [ $status -eq 0 ]; then
