@@ -107,6 +107,9 @@ export const enUS = {
   'view.track.summary': '{marked} of {total} marked',
   'view.countdown.ofMax': '{current} of {max}',
   'view.image.failed': 'The picture could not be loaded.',
+  'work.slot.main': 'Content',
+  'work.slot.side': 'Side panel',
+  'work.slot.composer': 'Compose',
   'view.json.notJson':
     'This {schemaId} document is not valid JSON. It is shown as stored.',
   'view.json.noSchema':

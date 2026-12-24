@@ -827,8 +827,14 @@ waiting.
       no view, or a view this client cannot read. The client reads the manifest again,
       defensively, and falls back to JSON rather than half-drawing one it cannot read whole.
       Pointers follow only a document's own keys, never `__proto__`
-- [ ] **M20.3** App shell layout slots (main, side panels, composer) that a manifest places
+- [x] **M20.3** App shell layout slots (main, side panels, composer) that a manifest places
       documents into, with the existing book screens unchanged
+      `client/src/views/WorkLayout.tsx` over the pure `layout.ts`. A drawn document goes
+      in its view's slot. A document shown as JSON has no view to name one, so it goes in
+      `main`, the slot sure to be on screen. The side panel and the composer slot appear
+      only when something is in them. The shell's composer (M20.7) is passed in and drawn
+      under the documents placed in the composer slot. Narrow screens stack main, composer,
+      side. No book screen was touched
 - [ ] **M20.4** Routes `/w/:workId`, `/w/:workId/b/:branchId` and `/n/:nodeId`, on filtered
       subscriptions (M14.4). The client cache is shared, so one unfiltered `useTable` on a
       work or node table would pull every row. A test asserts every such subscription

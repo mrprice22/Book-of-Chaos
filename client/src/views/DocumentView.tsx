@@ -11,7 +11,12 @@ import {
   TextBlock,
   TrackBlock,
 } from './blocks/Blocks';
-import { interpret, type ResolvedBlock, type SchemaInput } from './interpret';
+import {
+  interpret,
+  type Interpretation,
+  type ResolvedBlock,
+  type SchemaInput,
+} from './interpret';
 
 /**
  * One node document, drawn by its registered view (M20.2), or shown as read-only JSON
@@ -41,7 +46,17 @@ export function DocumentView({
       ),
     [bodyJson, jsonSchema, viewManifest],
   );
+  return <InterpretationView schemaId={schemaId} result={result} />;
+}
 
+/** An interpretation already made, drawn. The layout (M20.3) interprets first, to place. */
+export function InterpretationView({
+  schemaId,
+  result,
+}: {
+  readonly schemaId: string;
+  readonly result: Interpretation;
+}) {
   if (result.kind === 'json') {
     return (
       <figure className="document-json">

@@ -140,3 +140,35 @@ body {
   padding: 0.5rem;
   border: 1px solid #8884;
 }
+
+/* The work layout's slots (M20.3). One column, in DOM order (main, composer, side),
+   until there is room for a side panel beside the main column. */
+.work-layout {
+  display: grid;
+  gap: 1.5rem;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (min-width: 48rem) {
+  .work-layout-with-side {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    grid-template-areas:
+      'main side'
+      'composer side';
+    align-items: start;
+  }
+
+  .work-layout-with-side .work-slot-main {
+    grid-area: main;
+  }
+
+  .work-layout-with-side .work-slot-composer {
+    grid-area: composer;
+  }
+
+  .work-layout-with-side .work-slot-side {
+    grid-area: side;
+    padding-inline-start: 1rem;
+    border-inline-start: 1px solid #8884;
+  }
+}
