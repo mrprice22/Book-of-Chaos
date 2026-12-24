@@ -1,4 +1,4 @@
-import { chapterPath, parseRoute } from './route';
+import { branchPath, chapterPath, nodePath, parseRoute, workPath } from './route';
 
 describe('parseRoute', () => {
   it.each([
@@ -29,5 +29,45 @@ describe('parseRoute', () => {
 
   it('round-trips through chapterPath', () => {
     expect(parseRoute(chapterPath(7n))).toEqual({ name: 'chapter', chapterId: 7n });
+  });
+});
+
+describe('work routes (M20.4)', () => {
+  const NODE = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+
+  it.each([
+    ['/w/3', { name: 'work', workId: 3n }],
+    ['/w/3/', { name: 'work', workId: 3n }],
+    ['/w/3/b/9', { name: 'branch', workId: 3n, branchId: 9n }],
+    ['/w/3/b/9/', { name: 'branch', workId: 3n, branchId: 9n }],
+    [`/n/${NODE}`, { name: 'node', nodeId: NODE }],
+    ['/w/9007199254740993', { name: 'work', workId: 9007199254740993n }],
+  ])('reads %j', (path, route) => {
+    expect(parseRoute(path)).toEqual(route);
+  });
+
+  it.each([
+    ['/w'],
+    ['/w/abc'],
+    ['/w/-1'],
+    ['/w/3/b'],
+    ['/w/3/b/x'],
+    ['/w/3/b/9/n'],
+    ['/n/short'],
+    ['/n/01arz3ndektsv4rrffq69g5fav'],
+    ['/n/01ARZ3NDEKTSV4RRFFQ69G5FAI'],
+    [`/n/${NODE}0`],
+  ])('reads %j as home', (path) => {
+    expect(parseRoute(path).name).toBe('home');
+  });
+
+  it('round-trips through the path helpers', () => {
+    expect(parseRoute(workPath(4n))).toEqual({ name: 'work', workId: 4n });
+    expect(parseRoute(branchPath(4n, 5n))).toEqual({
+      name: 'branch',
+      workId: 4n,
+      branchId: 5n,
+    });
+    expect(parseRoute(nodePath(NODE))).toEqual({ name: 'node', nodeId: NODE });
   });
 });

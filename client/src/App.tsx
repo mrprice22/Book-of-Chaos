@@ -6,6 +6,7 @@ import { Library } from './reader/Library';
 import { AUTHOR_PATH, HOME_PATH, navigate, useRoute, type Route } from './routing/route';
 import { useSession } from './spacetime/session';
 import { useConnectionStatus } from './spacetime/useConnectionStatus';
+import { WorkScreen } from './works/WorkScreen';
 
 function Screen({ route }: { route: Route }) {
   switch (route.name) {
@@ -15,6 +16,10 @@ function Screen({ route }: { route: Route }) {
       return <AuthorScreen />;
     case 'authorBook':
       return <AuthorBookScreen bookId={route.bookId} />;
+    case 'work':
+    case 'branch':
+    case 'node':
+      return <WorkScreen route={route} />;
     case 'home':
       return <Library />;
   }

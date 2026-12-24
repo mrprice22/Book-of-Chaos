@@ -233,6 +233,13 @@ stage "works"         "client/e2e/works.spec.ts" \
 stage "owner-state"   "client/e2e/owner-state.spec.ts" \
   "cd client && npm run --silent test:e2e -- --project=owner-state"
 
+# The work routes in a browser (M20.4): a work, a branch and a step open the story as it
+# was there, and every subscription the page sends for a work table carries a WHERE.
+# The client cache is shared per table, so one unfiltered query would pull every work's
+# rows (decision 0004). This reads the page's own websocket frames to hold it.
+stage "work-routes"   "client/e2e/work-routes.spec.ts" \
+  "cd client && npm run --silent test:e2e -- --project=work-routes"
+
 # --- Verdict ----------------------------------------------------------------
 [ "$LIST_ONLY" = 1 ] && exit 0
 

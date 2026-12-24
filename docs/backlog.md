@@ -835,10 +835,19 @@ waiting.
       only when something is in them. The shell's composer (M20.7) is passed in and drawn
       under the documents placed in the composer slot. Narrow screens stack main, composer,
       side. No book screen was touched
-- [ ] **M20.4** Routes `/w/:workId`, `/w/:workId/b/:branchId` and `/n/:nodeId`, on filtered
+- [x] **M20.4** Routes `/w/:workId`, `/w/:workId/b/:branchId` and `/n/:nodeId`, on filtered
       subscriptions (M14.4). The client cache is shared, so one unfiltered `useTable` on a
       work or node table would pull every row. A test asserts every such subscription
       carries a `WHERE` (0004)
+      `client/src/works/subscriptions.ts` is the one module that names a work table, and
+      its test holds both halves: every query it builds has a `WHERE` on the work or node,
+      and no other client source file names a work table at all. `/w/` opens on the trunk,
+      `/b/` at that branch's head, and `/n/` first subscribes to the one node to learn its
+      work. Each shows the story up to the node (`timeline.ts`, its ancestor path, which
+      runs back through the branch a fork grew from). The new `work-routes` stage opens
+      all three in Chromium as an anonymous visitor and reads the page's websocket frames:
+      every work-table query it sent carried a `WHERE`. The panels' documents and the
+      branch tree are M20.5
 - [ ] **M20.5** Branch tree view and rewind scrubber. Every panel shows the documents as of
       the selected node
 - [ ] **M20.6** "Change this response" on a human node opens a fork (M17.4)
@@ -1040,3 +1049,10 @@ them.** The three v0.1 entries that used to live here became M9.
   by a worker that is then revoked stays `Claimed` until its claim runs out, up to ten
   minutes, because nothing but the timer and the holder ends a claim. `revoke_worker`
   could re-queue that worker's claims on the work in the same transaction.
+- **`useTable` reports a changed query as ready before it is** (found by M20.4). The
+  SDK's hook keeps `subscribeApplied` true when its query changes, so for the moment
+  between switching and the new subscription applying it returns `[rows matching the
+  new filter, true]`. Today that can only flash "That work does not exist" when one
+  mounted `WorkScreen` moves straight from one work to another, which no link does yet
+  (every timeline link stays in its work, and a full load starts fresh). If M20.5 or
+  later links across works, key the screen by work, or report it upstream.

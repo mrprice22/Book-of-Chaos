@@ -4,7 +4,10 @@ export type Route =
   | { readonly name: 'home' }
   | { readonly name: 'chapter'; readonly chapterId: bigint }
   | { readonly name: 'author' }
-  | { readonly name: 'authorBook'; readonly bookId: bigint };
+  | { readonly name: 'authorBook'; readonly bookId: bigint }
+  | { readonly name: 'work'; readonly workId: bigint }
+  | { readonly name: 'branch'; readonly workId: bigint; readonly branchId: bigint }
+  | { readonly name: 'node'; readonly nodeId: string };
 
 export const HOME_PATH = '/';
 export const AUTHOR_PATH = '/author';
@@ -16,6 +19,24 @@ export function chapterPath(chapterId: bigint): string {
 export function authorBookPath(bookId: bigint): string {
   return `/author/book/${bookId}`;
 }
+
+/** A work, on its trunk (M20.4). */
+export function workPath(workId: bigint): string {
+  return `/w/${workId}`;
+}
+
+/** One branch of a work, at its head. */
+export function branchPath(workId: bigint, branchId: bigint): string {
+  return `/w/${workId}/b/${branchId}`;
+}
+
+/** One node, wherever it is: its work and branch are read from the node. */
+export function nodePath(nodeId: string): string {
+  return `/n/${nodeId}`;
+}
+
+/** A node id is a ULID: 26 characters of Crockford base32 (server/src/ulid.rs). */
+const ULID = '[0-9A-HJKMNP-TV-Z]{26}';
 
 /**
  * Turn a pathname into a route.
@@ -37,6 +58,17 @@ export function parseRoute(pathname: string): Route {
   }
 
   if (/^\/author\/?$/.test(pathname)) return { name: 'author' };
+
+  const branch = /^\/w\/(\d+)\/b\/(\d+)\/?$/.exec(pathname);
+  if (branch?.[1] !== undefined && branch[2] !== undefined) {
+    return { name: 'branch', workId: BigInt(branch[1]), branchId: BigInt(branch[2]) };
+  }
+
+  const work = /^\/w\/(\d+)\/?$/.exec(pathname);
+  if (work?.[1] !== undefined) return { name: 'work', workId: BigInt(work[1]) };
+
+  const node = new RegExp(`^/n/(${ULID})/?$`).exec(pathname);
+  if (node?.[1] !== undefined) return { name: 'node', nodeId: node[1] };
 
   return { name: 'home' };
 }

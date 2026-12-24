@@ -83,6 +83,9 @@ client hid.
   the hook builds (`toSql`, then `subscribe(querySql)`, read off
   `spacetimedb/dist/react/index.mjs`). It did not render React. The first M20.4 route is
   where a real page is counted.
+  **Since M20.4** the gate's `work-routes` stage opens the work routes in Chromium and reads
+  the page's own websocket frames: every subscription it sends for a work table carries a
+  `WHERE`, filtered to the work on screen. It checks queries, not row counts.
 - **Maincloud.** Run locally only. Filtering is query semantics, not configuration, and M14.3
   found Maincloud and local alike where they could be compared.
 - **Bytes and latency.** Row counts were asked for and measured. Wire bytes were not.

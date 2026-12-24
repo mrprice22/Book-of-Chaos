@@ -49,6 +49,11 @@ export default defineConfig({
     { name: 'anonymous', testMatch: /anonymous\.spec\.ts$/ },
     { name: 'works', testMatch: /works\.spec\.ts$/ },
     { name: 'owner-state', testMatch: /owner-state\.spec\.ts$/ },
+    {
+      name: 'work-routes',
+      testMatch: /work-routes\.spec\.ts$/,
+      use: { ...devices['Desktop Chrome'] },
+    },
   ],
 
   webServer: {
