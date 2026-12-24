@@ -815,10 +815,18 @@ waiting.
       referrer, or an inline base64 PNG, JPEG, GIF, WebP or AVIF, and nothing else (no
       `http:`, relative, SVG or other scheme). The source is the document's, or
       `{src, alt}`, and alt text falls back to the block's label, else decorative
-- [ ] **M20.2** The manifest interpreter: a document is checked against its registered schema,
+- [x] **M20.2** The manifest interpreter: a document is checked against its registered schema,
       then drawn by its view manifest. No manifest, or a document that fails its schema,
       renders as a read-only JSON view. A manifest's labels are the integration's content and
       do not go through `t()`. The shell's own strings still do
+      `client/src/views/interpret.ts` (pure) and `DocumentView.tsx`. The schema check is
+      `@cfworker/json-schema`, which interprets a schema rather than compiling it to code
+      as ajv does, since the schema is an integration's data run in every viewer's browser.
+      The draft follows `$schema` (4, 7, 2019-09), else 2020-12. The JSON view says why it
+      is JSON: not JSON, no schema yet, a schema that cannot check anything, a failed check,
+      no view, or a view this client cannot read. The client reads the manifest again,
+      defensively, and falls back to JSON rather than half-drawing one it cannot read whole.
+      Pointers follow only a document's own keys, never `__proto__`
 - [ ] **M20.3** App shell layout slots (main, side panels, composer) that a manifest places
       documents into, with the existing book screens unchanged
 - [ ] **M20.4** Routes `/w/:workId`, `/w/:workId/b/:branchId` and `/n/:nodeId`, on filtered

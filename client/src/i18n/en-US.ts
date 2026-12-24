@@ -107,4 +107,16 @@ export const enUS = {
   'view.track.summary': '{marked} of {total} marked',
   'view.countdown.ofMax': '{current} of {max}',
   'view.image.failed': 'The picture could not be loaded.',
+  'view.json.notJson':
+    'This {schemaId} document is not valid JSON. It is shown as stored.',
+  'view.json.noSchema':
+    'No schema called {schemaId} is registered. The document is shown as stored.',
+  'view.json.badSchema':
+    'The schema {schemaId} cannot be used to check documents. The document is shown as stored.',
+  'view.json.failsSchema':
+    'This document does not match its schema, {schemaId}. It is shown as stored.',
+  'view.json.noView':
+    'The schema {schemaId} has no view. The document is shown as stored.',
+  'view.json.badView':
+    'The view for {schemaId} cannot be read by this app. The document is shown as stored.',
 } as const;

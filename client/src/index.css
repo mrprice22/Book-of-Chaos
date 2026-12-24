@@ -124,3 +124,19 @@ body {
   max-inline-size: 100%;
   block-size: auto;
 }
+
+/* A document shown as stored (M20.2): no view, or it does not match its schema. */
+.document-json {
+  margin-inline: 0;
+}
+
+.document-json figcaption {
+  opacity: 0.75;
+  font-size: 0.875rem;
+}
+
+.document-json pre {
+  overflow-x: auto;
+  padding: 0.5rem;
+  border: 1px solid #8884;
+}
