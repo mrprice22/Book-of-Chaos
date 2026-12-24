@@ -100,4 +100,11 @@ export const enUS = {
   'quiz.failed': 'Not passed yet — try again.',
   'quiz.correct': 'You got this one right.',
   'quiz.wrong': 'You got this one wrong.',
+  'view.block.empty': 'Nothing here yet.',
+  'view.block.unreadable':
+    'This part could not be shown: its document does not fit its view.',
+  'view.fields.noValue': '—',
+  'view.track.summary': '{marked} of {total} marked',
+  'view.countdown.ofMax': '{current} of {max}',
+  'view.image.failed': 'The picture could not be loaded.',
 } as const;

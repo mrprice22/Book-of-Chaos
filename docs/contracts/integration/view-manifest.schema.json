@@ -37,7 +37,8 @@
         { "$ref": "#/$defs/tags" },
         { "$ref": "#/$defs/track" },
         { "$ref": "#/$defs/countdown" },
-        { "$ref": "#/$defs/graph" }
+        { "$ref": "#/$defs/graph" },
+        { "$ref": "#/$defs/image" }
       ]
     },
     "heading": {
@@ -134,7 +135,7 @@
       }
     },
     "graph": {
-      "description": "Nodes and edges: two fields, each an array.",
+      "description": "Nodes and edges: two fields, each an array. A node is a string (its id and its label) or {\"id\", \"label\"}, the label optional. An edge is {\"from\", \"to\", \"label\"}, the label optional. Ids are strings or numbers. An edge naming a node that is not listed is not drawn.",
       "type": "object",
       "additionalProperties": false,
       "required": ["block", "nodes", "edges"],
@@ -143,6 +144,17 @@
         "label": { "$ref": "#/$defs/label" },
         "nodes": { "$ref": "#/$defs/pointer" },
         "edges": { "$ref": "#/$defs/pointer" }
+      }
+    },
+    "image": {
+      "description": "A picture: the field is a source string, or {\"src\", \"alt\"}, the alt optional. A viewer's client shows only an absolute https: URL, fetched with no referrer, or an inline data:image/(png|jpeg|gif|webp|avif);base64 picture, which the document's size cap bounds. Any other source is not shown. With no alt, the block's label is the alt text; with neither, the picture is decorative. Put in v0.3 by the owner on 2026-12-24.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["block", "field"],
+      "properties": {
+        "block": { "const": "image" },
+        "label": { "$ref": "#/$defs/label" },
+        "field": { "$ref": "#/$defs/pointer" }
       }
     }
   }

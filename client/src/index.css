@@ -52,3 +52,75 @@ body {
   padding-block: 2rem;
   padding-inline: 1rem;
 }
+
+/* Generic display blocks (M20.1). Logical properties only: a view is drawn the same
+   way in a right-to-left page. */
+.view-block {
+  margin-block: 0.75rem;
+}
+
+.view-block-label {
+  margin-block: 0 0.25rem;
+  font-size: 0.875rem;
+}
+
+.view-block-notice {
+  opacity: 0.75;
+  font-style: italic;
+}
+
+.view-text {
+  /* A text block may hold a whole document as JSON; long lines wrap. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.view-field {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.view-field dt {
+  font-weight: 600;
+}
+
+.view-field dd {
+  margin-inline-start: 0;
+}
+
+.view-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  padding-inline-start: 0;
+  list-style: none;
+}
+
+.view-tag {
+  padding-block: 0.125rem;
+  padding-inline: 0.5rem;
+  border: 1px solid currentColor;
+  border-radius: 1rem;
+  font-size: 0.875rem;
+}
+
+.view-track {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+.view-track-box {
+  inline-size: 1rem;
+  block-size: 1rem;
+  border: 2px solid currentColor;
+}
+
+.view-track-box-marked {
+  background: currentColor;
+}
+
+.view-image {
+  max-inline-size: 100%;
+  block-size: auto;
+}

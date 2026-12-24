@@ -1222,6 +1222,15 @@ pub const MANIFEST_BLOCKS: &[ManifestBlock] = &[
         required: &["block", "nodes", "edges"],
         one_of: &[],
     },
+    // Put in v0.3 by the owner on 2026-12-24. The server checks only that the block
+    // names a field; which pictures a viewer's client will load is the client's rule
+    // (client/src/views/blocks/imageSource.ts), since the server never reads a document.
+    ManifestBlock {
+        name: "image",
+        allowed: &["block", "label", "field"],
+        required: &["block", "field"],
+        one_of: &[],
+    },
 ];
 
 pub fn validate_schema_id(schema_id: &str) -> Result<(), String> {
@@ -2024,6 +2033,7 @@ mod tests {
             {"block": "track", "label": "Boxes", "field": "/boxes"},
             {"block": "countdown", "field": "/clock"},
             {"block": "graph", "nodes": "/map/nodes", "edges": "/map/edges"},
+            {"block": "image", "label": "Portrait", "field": "/portrait"},
             {"block": "text", "text": "Fixed words, and a pointer to the whole document:"},
             {"block": "text", "field": ""},
             {"block": "list", "field": "/a~1b/c~0d/0"}
@@ -2078,6 +2088,21 @@ mod tests {
                 one(r#"{"block":"graph","nodes":"/n","edges":"e"}"#),
                 "edges",
                 "a bad edges pointer",
+            ),
+            (
+                one(r#"{"block":"image"}"#),
+                "needs a \"field\"",
+                "an image with no field",
+            ),
+            (
+                one(r#"{"block":"image","field":"/p","src":"https://example.com/a.png"}"#),
+                "src",
+                "an image whose picture is in the view, not the document",
+            ),
+            (
+                one(r#"{"block":"image","field":"portrait"}"#),
+                "JSON Pointer",
+                "an image field that is not a pointer",
             ),
             (
                 one(r#"{"block":"fields","items":[{"label":"A","field":"a"}]}"#),
