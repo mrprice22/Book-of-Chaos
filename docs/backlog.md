@@ -801,9 +801,12 @@ waiting.
 ## M20 — Views and the timeline browser
 
 - [ ] **M20.1** Generic display blocks: text, heading, fields (a key-value stat block), list,
-      tags, track (a row of boxes, some marked), countdown, and graph (nodes and edges, drawn
-      through `client/src/map/KnowledgeMap.tsx` on the `mermaidSource.ts` pattern). Each is a
-      component with tests, and none knows what kind of work it draws
+      tags, track (a row of boxes, some marked), countdown, graph (nodes and edges, drawn
+      through `client/src/map/KnowledgeMap.tsx` on the `mermaidSource.ts` pattern), and
+      image (a picture from a document field; the owner put it in v0.3 on 2026-12-24, see
+      the scope doc's amendment). Each is a component with tests, and none knows what kind
+      of work it draws. The image block joins the view manifest's contract and
+      `rules::validate_view_manifest` in the same task
 - [ ] **M20.2** The manifest interpreter: a document is checked against its registered schema,
       then drawn by its view manifest. No manifest, or a document that fails its schema,
       renders as a read-only JSON view. A manifest's labels are the integration's content and
